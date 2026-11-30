@@ -13,6 +13,8 @@
 import { randomUUID } from "node:crypto";
 import type { AppRef } from "../gateway/core/transport";
 import { outbound } from "../gateway/slack/outbound";
+import { slackMessage } from "../gateway/slack/format";
+import { env } from "../config/env";
 import * as Posts from "../db/proactive-posts";
 import { claimSlot } from "../db/background-slots";
 import { readPageRecord } from "../knowledge/memory-pages";
@@ -20,7 +22,7 @@ import { getPageOrNull, type BrainOpCall } from "../knowledge/memory-trail";
 import { agentSourceId, type BrainScope } from "../knowledge/scope";
 import { proactiveFor, type ResolvedProactive } from "../soul/proactive";
 import { localDay } from "../background/budget";
-import type { CardPost } from "../background/proposal-cards";
+import type { Block, CardPost } from "../background/proposal-cards";
 import { NO_PREFS, readPingPrefs } from "./prefs";
 import { checkProactive, textHash, UNCHANGED_WINDOW_MS, type Audience, type RestraintRule } from "./restraint";
 
@@ -80,6 +82,17 @@ const slackError = (e: unknown): string | undefined => {
   return typeof code === "string" ? code : undefined;
 };
 
+/**
+ * The text and blocks of a proactive post. With `SLAUDE_SLACK_MARKDOWN_BLOCKS` on, the text is one native
+ * markdown block, as for a reply, so tables, headings and links render. Otherwise, or past the block's
+ * limit, it is the mrkdwn the outbound choke point already made, in a section block.
+ */
+export function proactiveBody(text: string): { text: string; blocks: Block[] } {
+  const m = slackMessage(text, { flag: env.slackMarkdownBlocks() });
+  const blocks = (m.blocks as Block[] | undefined) ?? [{ type: "section", text: { type: "mrkdwn", text: m.text } }];
+  return { text: m.text, blocks };
+}
+
 /** Check, post and record one proactive post. `post` is the recorded row, or null when recording failed. */
 export async function sendProactive(a: ProactivePostArgs, ctx: ProactivePostContext, state: { posts: number }): Promise<Sent> {
   const no = (error: string): Sent => ({ ok: false, error, kind: "invalid" });
@@ -122,8 +135,7 @@ export async function sendProactive(a: ProactivePostArgs, ctx: ProactivePostCont
     posted = await ctx.post({
       channel: recipient,
       ...(ctx.app ? { app: ctx.app } : {}),
-      text,
-      blocks: [{ type: "section", text: { type: "mrkdwn", text } }],
+      ...proactiveBody(text),
       metadata: { event_type: "slaude_proactive", event_payload: { post: id } },
     });
   } catch (e) {
