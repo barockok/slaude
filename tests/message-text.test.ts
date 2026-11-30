@@ -195,3 +195,31 @@ describe("messageBot", () => {
     expect(messageBot(undefined)).toEqual({});
   });
 });
+
+describe("rich_text inline elements", () => {
+  const rich = (elements: any[]) => ({ blocks: [{ type: "rich_text", elements: [{ type: "rich_text_section", elements }] }] });
+
+  test("mentions, groups, channels, emoji and broadcasts keep their Slack tokens", () => {
+    const out = messageToText(
+      rich([
+        { type: "text", text: "ping " },
+        { type: "user", user_id: "U0PERSON" },
+        { type: "text", text: " " },
+        { type: "usergroup", usergroup_id: "S0GROUP" },
+        { type: "text", text: " in " },
+        { type: "channel", channel_id: "C0CHAN" },
+        { type: "text", text: " " },
+        { type: "emoji", name: "eyes" },
+        { type: "text", text: " " },
+        { type: "broadcast", range: "here" },
+      ]),
+    );
+    expect(out).toBe("ping <@U0PERSON> <!subteam^S0GROUP> in <#C0CHAN> :eyes: @here");
+  });
+
+  test("a link with no label is its URL, and an unknown element falls back to its text", () => {
+    expect(messageToText(rich([{ type: "link", url: "https://example.com" }]))).toBe("https://example.com");
+    expect(messageToText(rich([{ type: "something_new", text: "kept" }]))).toBe("kept");
+    expect(messageToText(rich([{ type: "something_new" }]))).toBe("");
+  });
+});
