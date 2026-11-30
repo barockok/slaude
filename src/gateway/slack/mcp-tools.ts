@@ -10,12 +10,16 @@ import {
 import type { WebClient } from "@slack/web-api";
 import type { TurnOrigin, TurnSender } from "../../knowledge/gated-dispatch";
 import { deliver, type Delivered, type OutboundKind, type OutboundOptions } from "./outbound";
+import { slackMessage } from "./format";
+import { env } from "../../config/env";
 import { effectiveSoulForChannel } from "../../soul/extract";
 import { messageBot, messageToText } from "./message-text";
 import * as Ignores from "../../db/ignores";
 import { loadGrants } from "../../access/role";
 import { roleAt } from "../../access/wired";
 import * as CronJobs from "../../db/cron-jobs";
+import { placeFor } from "../../memory/place";
+import { backgroundAgentId } from "../../background/skill-check";
 import * as OneOnOne from "../../db/one-on-one";
 import { getNextRun } from "./cron-parser";
 import { run as runIngest } from "../../knowledge/ingest";
@@ -40,6 +44,8 @@ function outOpts(ctx: SlackContext, kind: OutboundKind, channel?: string): Outbo
     unattended: !!ctx.wake || ctx.unattended === true,
     ...(ctx.turnSignal?.() ? { signal: ctx.turnSignal()! } : {}),
     ...(ctx.turnDeadline !== undefined ? { deadline: ctx.turnDeadline } : {}),
+    // Only a human's message in Slack, answered interactively, names who the post answers.
+    ...(ctx.origin === "slack" && !ctx.wake && ctx.unattended !== true && ctx.answers ? { replyTo: ctx.answers } : {}),
   };
 }
 
@@ -84,6 +90,8 @@ export type SlackContext = {
   postTarget?: "thread" | "channel";
   /** Slack user id of the current turn's author. */
   userId?: string;
+  /** The person whose message the agent is answering: set by a message that gets a turn, never by one that is only recorded (suppressed). */
+  answers?: string;
   /** Slack team id of the current workspace. */
   teamId?: string;
   /** Set on a heartbeat wake's turn (the route, or the signed `wake` claim). */
@@ -92,6 +100,8 @@ export type SlackContext = {
   unattended?: boolean;
   /** The session a route's turns belong to (mono routes; outbound audit and held replies). */
   turnSessionId?: string;
+  /** The turn was started by implicit engagement (signed in the job token): its surface adds no reactions. */
+  implicitTurn?: boolean;
   /** The running turn's abort (mono): a held reply is not posted after it. */
   turnSignal?: () => AbortSignal | undefined;
   /** Epoch ms the turn must be over by (the tool plane: the job token's expiry less 30 s). */
@@ -101,6 +111,8 @@ export type SlackContext = {
    *  A synthetic turn the runtime injects afterwards (auto-evolve, a
    *  continuation prompt) keeps this value: see AgentManager.isSyntheticTurn. */
   origin?: TurnOrigin;
+  /** The cron job this turn runs for (mono: set when the job fires): its stored boundary is the turn's place (memory places, rc.46). */
+  cronJobId?: string;
   /** Who sent the messages the running turn holds (mono: delivered since the
    *  turn began; a node: the job's recorded senders). Null or absent =
    *  unknown, which refuses a profile write. */
@@ -131,13 +143,13 @@ export const SLACK_MCP_NAME = slackContract.server;
 export const slackHandlers = {
   async reply(ctx: SlackContext, { text }: { text: string }): Promise<ToolResult> {
     try {
-      const update = async (ts: string, t: string) => void (await ctx.client.chat.update({ channel: ctx.channel, ts, text: t })); // outbound: legacy slack tool, through deliver()
+      const update = async (ts: string, t: string) => void (await ctx.client.chat.update({ channel: ctx.channel, ts, ...slackMessage(t, { flag: env.slackMarkdownBlocks(), update: true }) })); // outbound: legacy slack tool, through deliver()
       const r = await deliver(text, outOpts(ctx, "reply"), {
         post: async (t) => {
           const p = await ctx.client.chat.postMessage({ // outbound: legacy slack tool, through deliver()
             channel: ctx.channel,
             thread_ts: ctx.postTarget === "channel" ? undefined : ctx.threadTs,
-            text: t,
+            ...slackMessage(t, { flag: env.slackMarkdownBlocks() }),
             mrkdwn: true,
           });
           return String(p.ts);
@@ -154,7 +166,7 @@ export const slackHandlers = {
   async edit(ctx: SlackContext, { ts, text }: { ts: string; text: string }): Promise<ToolResult> {
     try {
       const write = async (t: string) => {
-        await ctx.client.chat.update({ channel: ctx.channel, ts, text: t }); // outbound: legacy slack tool, through deliver()
+        await ctx.client.chat.update({ channel: ctx.channel, ts, ...slackMessage(t, { flag: env.slackMarkdownBlocks(), update: true }) }); // outbound: legacy slack tool, through deliver()
         return ts;
       };
       const r = await deliver(text, { ...outOpts(ctx, "edit"), ref: ts }, { post: write, edit: async (_ref, t) => void (await write(t)) });
@@ -377,13 +389,13 @@ export const slackHandlers = {
       }
       const replyOpts = thread_ts ? (broadcast ? { thread_ts, reply_broadcast: true as const } : { thread_ts }) : {};
       let where = channel;
-      const r = await deliver(text, outOpts(ctx, "post_message", channel), {
+      const r = await deliver(text, { ...outOpts(ctx, "post_message", channel), destThread: thread_ts ?? null }, {
         post: async (t) => {
-          const p = await ctx.client.chat.postMessage({ channel, text: t, mrkdwn: true, ...replyOpts }); // outbound: legacy slack tool, through deliver()
+          const p = await ctx.client.chat.postMessage({ channel, ...slackMessage(t, { flag: env.slackMarkdownBlocks() }), mrkdwn: true, ...replyOpts }); // outbound: legacy slack tool, through deliver()
           where = String(p.channel ?? channel);
           return String(p.ts);
         },
-        edit: async (ts, t) => void (await ctx.client.chat.update({ channel: where, ts, text: t })), // outbound: legacy slack tool, through deliver()
+        edit: async (ts, t) => void (await ctx.client.chat.update({ channel: where, ts, ...slackMessage(t, { flag: env.slackMarkdownBlocks(), update: true }) })), // outbound: legacy slack tool, through deliver()
       });
       return result(r, (ts) => `posted channel=${where} ts=${ts}`);
     } catch (e: any) {
@@ -583,6 +595,13 @@ export const adminHandlers = {
     if (!(await isManagerOrApprover(ctx.personaId, ctx.userId, ctx.channel, ctx.teamId))) {
       return err("Only manager or approver can list cron jobs.");
     }
+    // Memory places on (rc.47): only the jobs stored with this turn's boundary. A turn whose boundary is unknown sees none.
+    if (env.memory.placesOn(ctx.personaId)) {
+      const ref = await placeFor({ agentId: await backgroundAgentId(ctx.personaId ?? "default"), teamId: ctx.teamId ?? null, channel: ctx.channel, ...(ctx.threadTs ? { threadTs: ctx.threadTs } : {}), personaId: ctx.personaId && ctx.personaId !== "default" ? ctx.personaId : null });
+      const here = ref.kind === "place" ? await CronJobs.listActiveInBoundary(ref.boundaryId) : [];
+      if (!here.length) return ok("No active cron jobs here.");
+      return ok("*Active cron jobs here*\n" + here.map(cronJobLine).join("\n"));
+    }
     const jobs = await CronJobs.listActive();
     if (!jobs.length) return ok("No active cron jobs.");
     const lines = jobs.map(cronJobLine);
@@ -773,8 +792,8 @@ export const adminHandlers = {
     const ok_ = ctx.reloadSession(prompt);
     if (!ok_) return err("session not live — nothing to reload");
     return prompt
-      ? ok("Session reloaded. Prompt will be injected automatically on the fresh session.")
-      : ok("Session reloaded. Next message will start fresh with newly-resolved MCPs, plugins, and skills.");
+      ? ok("Reload requested: the prompt is injected automatically on the fresh session.")
+      : ok("Reload requested: the next message starts fresh with newly-resolved MCPs, plugins, and skills.");
   },
 };
 

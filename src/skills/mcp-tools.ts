@@ -18,6 +18,7 @@ import { SKILL_SLUG_RE, allowedSkillsOf, discoverSkills, globalSkillsRoot, perso
 import { syncManifest } from "./sync-manifest";
 import { skillsAllowedFor } from "../persona/registry";
 import { noteSkillChanged } from "./versions";
+import { notifySkillRemote } from "./remote-sync";
 import { builtinSkillRefusal, cliSkillName, isBuiltinSkillName } from "../soul/builtin";
 import { skillsContract } from "../tools/contracts/skills";
 
@@ -62,6 +63,8 @@ export function buildSkillMd(
   description: string,
   body: string,
   authorship?: SkillAuthorship,
+  /** Human-readable name kept beside `name` (the CLI matches a skill by `name`, so write_skill makes that the slug). */
+  title?: string,
 ): string {
   // JSON-quote frontmatter values so colons/newlines in name/description
   // can't break the yaml block. The provenance keys come only from the
@@ -70,6 +73,7 @@ export function buildSkillMd(
   const fm = [
     "---",
     `name: ${JSON.stringify(name)}`,
+    ...(title !== undefined ? [`title: ${JSON.stringify(title)}`] : []),
     `description: ${JSON.stringify(description)}`,
     ...(authorship
       ? [`authored_by: ${JSON.stringify(authorship.authoredBy)}`, `authored_at: ${JSON.stringify(authorship.authoredAt)}`]
@@ -136,8 +140,15 @@ export const skillOps = {
     mkdirSync(dir, { recursive: true });
     const path = join(dir, "SKILL.md");
     const created = !existsSync(path);
-    writeFileSync(path, buildSkillMd(name, description, body, { authoredBy: "agent", authoredAt: now.toISOString() }), "utf8");
+    // The CLI matches a skill by its frontmatter `name`, so that is always the slug (callable as /<slug> and by
+    // slug through the Skill tool); the human-readable name is kept as `title`.
+    writeFileSync(
+      path,
+      buildSkillMd(slug, description, body, { authoredBy: "agent", authoredAt: now.toISOString() }, name !== slug ? name : undefined),
+      "utf8",
+    );
     noteSkillChanged(personaName, slug, dir);
+    notifySkillRemote(personaName, slug);
     return { path, created };
   },
   delete(slug: string, personaName?: string): void {
@@ -146,6 +157,7 @@ export const skillOps = {
     const dir = resolveSkillDir(slug, personaName);
     if (!existsSync(dir)) throw new Error(`skill "${slug}" not found`);
     rmSync(dir, { recursive: true, force: true });
+    notifySkillRemote(personaName, slug);
   },
   /**
    * Soft delete: move the skill's directory to
@@ -169,6 +181,7 @@ export const skillOps = {
     const path = join(store, id);
     renameSync(dir, path);
     noteSkillChanged(personaName, slug, path, now.getTime());
+    notifySkillRemote(personaName, slug);
     return { id, path };
   },
   /**
@@ -194,6 +207,7 @@ export const skillOps = {
     mkdirSync(dirname(dir), { recursive: true });
     renameSync(from, dir);
     noteSkillChanged(personaName, slug, dir);
+    notifySkillRemote(personaName, slug);
     return { slug, path: dir };
   },
   /** The retired copies in a persona's own root, by id (newest timestamp last). */
@@ -239,7 +253,7 @@ export function makeSkillHandlers(personaName?: string) {
         skills
           .map(
             (s) =>
-              `- /${s.slug}  —  ${s.name}: ${s.description || "(no description)"}`,
+              `- /${s.slug}  —  ${s.title ?? s.name}: ${s.description || "(no description)"}`,
           )
           .join("\n"),
       );

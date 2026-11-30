@@ -29,6 +29,7 @@ export type PermissionMode =
 import { paths } from "../config/home";
 import { dbDialect } from "../db/client";
 import { env } from "../config/env";
+import { storageMode } from "../storage/config";
 import { loadInstalledPluginPaths, loadInstalledPluginMcps } from "../config/plugins";
 import { soulSystemBlock } from "../soul/loader";
 import { BUILTIN_PLUGIN_DIR, cliPluginName, pluginsNamedLikeBuiltin } from "../soul/builtin";
@@ -36,6 +37,7 @@ import { personaSoulText } from "../persona/soul-source";
 import { effectiveMandateIn, personaMandateText } from "../soul/persona-mandates";
 import { compiledPromptSoul } from "../soul/per-persona";
 import { allowedSkillNames, sdkSkillsOption } from "./skill-allow";
+import { homePluginDirFor } from "../skills/persona-plugin";
 import { resolveSoulMandate } from "../soul/mandate-scope";
 import { SoulDataSchema } from "../soul/data";
 import { getPersonaRegistry, livePersona, managedPersonaDefinition, managedPersonaModel, onPersonaRegistryInstalled, type PersonaRegistry } from "../persona/registry";
@@ -47,6 +49,8 @@ import type { OneOnOneLockRow } from "../db/one-on-one";
 import { memory } from "../memory";
 import { stripTurnMemoryContext, type MemoryProvider } from "../memory/provider";
 import { ChildEnvPatch, scrubChildEnv, withoutKeys } from "./child-env";
+import type { SandboxResolver, SessionSandbox, SpawnOptions } from "../box/sandbox";
+import { withBoxBlock } from "../box/prompt";
 import { resolveSessionConfigDir } from "./oauth-home";
 import { sessionIdOpts } from "./session-id-opts";
 import { sessionModeBlock, type RemoteModeInfo } from "./session-mode";
@@ -533,6 +537,8 @@ export class AgentManager extends EventEmitter {
   #guidanceQueue = new Map<string, Array<{ slug: string; name: string; body: string }>>();
   #mcpResolver: McpResolver | undefined;
   #localMcpResolver: McpResolver | undefined;
+  /** Optional per-session sandbox (src/box/sandbox.ts). Unset or a null answer = today's spawn. */
+  #sandboxResolver: SandboxResolver | undefined;
   /** Episodic memory. The process provider in mono and on the gateway; the
    *  node worker installs a REST client of the gateway's memory routes. */
   #memory: MemoryProvider = memory;
@@ -835,6 +841,16 @@ export class AgentManager extends EventEmitter {
     return this.#resolver !== undefined;
   }
 
+  /** Boxes (box spec, "Sandbox tiers"): the resolver says which sandbox a
+   *  session's CLI runs in. Null = tier `none`, the spawn is unchanged. A
+   *  sandbox adds `spawnClaudeCodeProcess` and nothing else: hooks, canUseTool
+   *  and in-process MCP servers already cross the child's stdio. A throw fails
+   *  the boot with a BootFailure (its own code, else BOX_UNAVAILABLE); a
+   *  sandbox that cannot be had never becomes an unboxed run. */
+  setSandboxResolver(resolver: SandboxResolver | undefined) {
+    this.#sandboxResolver = resolver;
+  }
+
   /** Remote mode (spec §4.1): resolver says whether a session's tools run remotely;
    *  factory opens the connection handle for a session that does. */
   setRemote(
@@ -1015,7 +1031,10 @@ export class AgentManager extends EventEmitter {
       const workingDir =
         opts.workingDir ??
         join(paths.workspaces, `${thread.team_id}-${thread.channel_id}-${thread.thread_ts}${personaSuffix}`);
-      mkdirSync(workingDir, { recursive: true });
+      // With remote storage the node that runs the session creates (and fills) its working directory when it
+      // hydrates. A gateway that made it on a volume the node shares would leave it root-owned and unwritable
+      // for a non-root node, so a gateway leaves it alone.
+      if (!(storageMode() === "s3" && env.role() === "gateway")) mkdirSync(workingDir, { recursive: true });
       try {
         row = await this.#store.createForThread({
           thread,
@@ -1568,10 +1587,13 @@ export class AgentManager extends EventEmitter {
    *  mid-turn ends the CLI's stdin, which a turn still needs (permission
    *  prompts, hooks, in-process MCP), so a session with a turn in flight is
    *  marked and reloaded when that turn's result arrives; an idle session
-   *  reloads now. Either way the next turn boots fresh. False if not live. */
-  reloadAfterTurn(sessionId: string): boolean {
+   *  reloads now. Either way the next turn boots fresh (with `prompt`, when
+   *  given). False if not live. */
+  reloadAfterTurn(sessionId: string, prompt?: string): boolean {
     const live = this.#live.get(sessionId);
     if (!live) return false;
+    // As in reload(): the prompt is injected into the fresh session that boots after the reload.
+    if (prompt) this.#reloadPrompt.set(sessionId, prompt);
     if (live.reloading) return true;
     if (live.pendingInputs > 0) {
       this.#reloadAfterTurn.add(sessionId);
@@ -2093,7 +2115,8 @@ export class AgentManager extends EventEmitter {
     // ~/.slaude/skills/<slug>/SKILL.md and injects them into <system-reminder>.
     // skipMcpDiscovery prevents the SDK from reading slaude's own mcp.json
     // (those servers are managed separately via Options.mcpServers above).
-    const slaudeHomePlugin = { type: "local" as const, path: paths.home, skipMcpDiscovery: true };
+    // A named persona's own skills (personas/<name>/skills) are not under paths.home/skills: its derived plugin carries both.
+    const slaudeHomePlugin = { type: "local" as const, path: homePluginDirFor(personaName) ?? paths.home, skipMcpDiscovery: true };
     // The built-in `slaude` plugin (read-only, shipped in src/): its skills are
     // `slaude:<name>`, named by the skill index in the core prompt.
     const builtinPlugin = { type: "local" as const, path: BUILTIN_PLUGIN_DIR, skipMcpDiscovery: true };
@@ -2103,6 +2126,18 @@ export class AgentManager extends EventEmitter {
     // option that hides the rest from the model's listing.
     const allowedSkills = soul.definition?.skills ? allowedSkillNames(soul.definition.skills, personaName) : null;
 
+    // Boxes: resolved before the remote handle opens, so a boot that fails
+    // here holds no connection. A failure is FATAL: falling through would run
+    // a boxed persona's agent on the node itself.
+    let sandbox: SessionSandbox | null = null;
+    if (this.#sandboxResolver) {
+      try {
+        sandbox = await this.#sandboxResolver(sessionId);
+      } catch (e) {
+        console.error(`[mgr] sandbox resolver failed session=${sessionId}: ${redactSecrets(e instanceof Error ? e.message : String(e))}`);
+        throw e instanceof BootFailure ? e : new BootFailure("BOX_UNAVAILABLE", "sandbox resolver failed", { cause: e });
+      }
+    }
     // Opened after the soul resolves, so a boot that fails there holds no connection.
     const remoteHandle = await this.#remoteHandleFor(sessionId, remoteTarget);
     const resolver = this.#resolver;
@@ -2138,6 +2173,9 @@ export class AgentManager extends EventEmitter {
         ...(model ? { model } : {}),
         abortController: abort,
         env: scrubChildEnv(withoutKeys({ ...process.env, ...providerEnv }, unsetChildEnv)),
+        // Boxed: the CLI itself starts inside the sandbox, which builds the
+        // box's environment from nothing (src/box/env.ts) rather than from `env`.
+        ...(sandbox ? { spawnClaudeCodeProcess: (o: SpawnOptions) => sandbox.spawn(o) } : {}),
         ...(canUseTool ? { canUseTool } : {}),
         ...(hasMcpServers ? { mcpServers: mergedMcpServers } : {}),
         ...(localMcp ? { strictMcpConfig: true } : {}),
@@ -2184,7 +2222,8 @@ export class AgentManager extends EventEmitter {
         systemPrompt: {
           type: "preset",
           preset: "claude_code",
-          append: systemAppend,
+          // A boxed session is also told what lasts in its box and how a refused host looks; unboxed, unchanged.
+          append: withBoxBlock(systemAppend, sandbox !== null),
         },
         ...sessionIdOpts(row),
       };

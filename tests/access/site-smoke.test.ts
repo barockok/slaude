@@ -58,6 +58,7 @@ import { mutateOverride } from "../../src/soul/overrides";
 import { __setProactiveSoulSource, parseProactive } from "../../src/soul/proactive";
 import { NO_PREFS } from "../../src/proactive/prefs";
 import { fakeBrain } from "../memory/fake-brain";
+import { NO_PLACE } from "../../src/memory/place";
 
 const TEAM = "T";
 const MGR = WORLD.manager;
@@ -69,6 +70,7 @@ export const LIVE_ONLY: Record<string, string> = {
   "gateway.background_managers": "the scheduler's managers callback, called by the background timer when it posts a digest or a person's proposals",
   "bridge.card_scope_lock_same": "cardScope inside the MCP bridge, reached when a node's tool call needs a connect card",
   "approval.resolve_default_managers": "the fallback of a named persona that has no approver or manager of its own; the smoke world's souls always name a manager",
+  "gateway.engage_input.admit": "the shadow classifier's input, reached only in an engage channel with a decision adapter configured; the smoke world has neither (tests/gateway/core/engage-phase1.test.ts covers it)",
   "pass_tools.profile_subject": "the background pass's memory tool, reached from a model-driven pass turn",
 };
 
@@ -108,7 +110,7 @@ const dm = (client: any, user: string, text: string, o: { thread?: string; chann
 
 const slackGrant = (id: string, role: Grant["role"]): Grant => ({ subjectKind: "user", subjectId: id, role, deny: false, dmOnly: false, source: "console", subject: { service: "slack" } });
 const gateOf = (o: Partial<GateInput> = {}): GateInput => ({
-  userId: "U0ONE", teamId: TEAM, interactive: true, origin: "slack", lockedUser: null, lockedTeamId: TEAM, channelTrust: "trusted", isManager: false, agentId: "U0AGENT", threadKey: "C0EXAMPLE:1.1", ...o,
+  userId: "U0ONE", teamId: TEAM, interactive: true, origin: "slack", lockedUser: null, lockedTeamId: TEAM, channelTrust: "trusted", isManager: false, place: NO_PLACE, agentId: "U0AGENT", threadKey: "C0EXAMPLE:1.1", ...o,
 });
 
 /** Each exerciser runs real code; an exerciser that throws fails the smoke, so a site is never "covered" by a swallowed error. */
@@ -233,7 +235,7 @@ const exercisers: Record<string, () => Promise<void>> = {
   async backgroundAndRules() {
     personaManager("default");
     digestRecipientOf({ manager: { userId: MGR }, backupManager: {} });
-    const on = parseProactive("## Proactive\n- Enabled: yes\n");
+    const on = { ...parseProactive("## Proactive\n- Max per day: 6\n"), enabled: true };
     const ctx: RestraintContext = { config: () => on, managerId: MGR, prefs: NO_PREFS, now: new Date("2026-10-26T12:00:00Z"), timeZone: "UTC", history: [] };
     checkProactive({ audience: "manager", recipient: MGR, topic: "deploys", text: "x" }, ctx);
     stampFromSenders([{ userId: "U0ONE", origin: "slack" }], { expect: "U0ONE" });
@@ -242,6 +244,22 @@ const exercisers: Record<string, () => Promise<void>> = {
     const sc: any = { client: {}, channel: "C0TEAM", threadTs: "100.0", inboundTs: "100.0", userId: "U0GUEST", teamId: TEAM, origin: "slack", turnSenders: () => [{ userId: "U0GUEST", teamId: TEAM, origin: "slack" }], requestApproval: async () => ({ approved: true, by: MGR }) };
     await proactiveRule(sc, { kind: "invoice emails", scope: "here", level: "ask", quote: "ask me first" }, { call: brain.call, now: () => new Date("2026-10-27T10:00:00Z") });
     __setProactiveSoulSource(null);
+  },
+  async threadHeadAuthors() {
+    // A mention inside an existing thread: the session's first real turn reads the thread, asking about each author.
+    const tr = transport();
+    const root = nextTs();
+    tr.client.conversations.replies = async () => ({
+      ok: true,
+      messages: [{ ts: root, user: "U0MEMBER", text: "the root" }, { ts: "1.5", user: "U0OTHER", text: "a reply" }],
+      response_metadata: { next_cursor: "" },
+    });
+    const agent = new AgentManager();
+    agent.sendMessage = async () => {};
+    createGateway(agent, tr.t, { lookupClientFactory: () => tr.client });
+    const a = dm(tr.client, MGR, "<@U_SLAUDE> look at this", { thread: root, channel: "C0TEAM", type: "channel" });
+    await tr.emit("app_mention", { ...a, event: { ...a.event, type: "app_mention" } });
+    await tr.emit("message", a);
   },
   async gatewaySlashAndHandles() {
     const tr = transport();

@@ -464,6 +464,16 @@ CREATE TABLE IF NOT EXISTS slice_tombstones (
   PRIMARY KEY (user_id, source_id)
 );
 
+-- Memory places registry (see 0054_memory_scopes.sql).
+CREATE TABLE IF NOT EXISTS memory_scopes (
+  source_id   TEXT    PRIMARY KEY,
+  agent_id    TEXT    NOT NULL,
+  boundary_id TEXT    NOT NULL,
+  kind        TEXT    NOT NULL,
+  created_at  INTEGER NOT NULL,
+  UNIQUE (agent_id, boundary_id)
+);
+
 -- A parked paste-back /mcp connect (see 0010_slack_oauth_flows.sql).
 CREATE TABLE IF NOT EXISTS slack_oauth_flows (
   flow_key   TEXT    PRIMARY KEY,
@@ -782,6 +792,22 @@ export function bootstrapSqliteSchema(db: Database): void {
     const have = (db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name);
     if (!have.includes("boundary_id")) db.run(`ALTER TABLE ${table} ADD COLUMN boundary_id TEXT`);
     if (withLocator && !have.includes("locator")) db.run(`ALTER TABLE ${table} ADD COLUMN locator TEXT`);
+  }
+
+  // Migration: the thread head marker (pg 0053). Nullable, no default: set once by compare-and-set
+  // when the head is claimed for a turn's prompt (no backfill: see THREAD_HEAD_EPOCH_MS). Placed after the persona_id rebuild above.
+  {
+    const sessCols = (db.query(`PRAGMA table_info(sessions)`).all() as Array<{ name: string }>).map((c) => c.name);
+    if (!sessCols.includes("thread_head_at")) db.run(`ALTER TABLE sessions ADD COLUMN thread_head_at INTEGER`);
+  }
+
+  // Migration: the box a session is pinned to (pg 0058). Both nullable, no default, no index.
+  // The box tables themselves (pg 0055 to 0057) are Postgres only, like personas: a box is
+  // declared by a persona sync, which sqlite does not run.
+  {
+    const sessCols = (db.query(`PRAGMA table_info(sessions)`).all() as Array<{ name: string }>).map((c) => c.name);
+    if (!sessCols.includes("box_name")) db.run(`ALTER TABLE sessions ADD COLUMN box_name TEXT`);
+    if (!sessCols.includes("box_digest")) db.run(`ALTER TABLE sessions ADD COLUMN box_digest TEXT`);
   }
 
   // Migration: the credential bookkeeping pointer (pg 0052). Nullable and never read for a

@@ -20,6 +20,22 @@
       ],
       "description": "One or two lines on what the agent is for; it becomes the agent's role. At most 2000 characters. Example: Handles support questions for the platform team."
     },
+    "aliases": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 3
+          },
+          "maxItems": 8
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Other names the agent answers to when a channel lets it join in without an @mention. Each is one word of at least 3 characters, not a common word, and different from the others without regard to case; at most 8. The agent's own name always counts. Example: [ana, anabot]"
+    },
     "model": {
       "type": [
         "string",
@@ -406,6 +422,18 @@
       ],
       "description": "Knowledge bases and background learning."
     },
+    "box": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,40}$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The box (boxes/<name>/box.yaml) this agent's sessions run in: a reviewed image plus a policy, one sandbox per session. A plain name. Leave the key out to run unboxed. It takes effect only where the deployment has boxes switched on. Example: ruby-dev"
+    },
     "environment": {
       "anyOf": [
         {
@@ -453,7 +481,7 @@
           "properties": {
             "enabled": {
               "type": "boolean",
-              "description": "true turns on the summarising round and lets its posts reach the manager and people who opted in. It starts no wake: waking is per channel (channels.<ref>.proactive). Leave the key out for off."
+              "description": "Deprecated, no effect: there is no agent-level round any more. Proactive is per channel (channels.<ref>.proactive). Remove the key."
             },
             "read": {
               "anyOf": [
@@ -468,7 +496,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Further channels the agent may read with read_channel, in any turn. Example: [slack:channel:C0EXAMPLE]"
+              "description": "Deprecated, no effect: read_channel reaches only channels the agent works in on its own. Remove the key."
             },
             "watch": {
               "anyOf": [
@@ -483,7 +511,7 @@
                   "type": "null"
                 }
               ],
-              "description": "External sources the summarising round reads, by name. Example: [mail, tracker]"
+              "description": "Deprecated, no effect: there is no summarising round to read sources. Remove the key."
             },
             "quietHours": {
               "anyOf": [
@@ -495,7 +523,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Hours when the round does not post, local time, as HH:MM-HH:MM. A window that ends before it starts wraps midnight. Example: 21:00-08:00"
+              "description": "Hours when the agent does not post proactively, local time, as HH:MM-HH:MM. A window that ends before it starts wraps midnight. Example: 21:00-08:00"
             },
             "maxPerDay": {
               "anyOf": [
@@ -507,7 +535,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Most proactive posts to one person per day. Example: 6"
+              "description": "Most proactive posts to one recipient per day, unless a channel sets its own. Example: 6"
             }
           },
           "additionalProperties": false
@@ -540,6 +568,37 @@
                       "proactive": {
                         "type": "boolean",
                         "description": "true lets the agent wake in this channel on its own and speak up; false keeps it silent here. Setting it implies a channel session. Leave the key out to change nothing."
+                      },
+                      "engage": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "level": {
+                                "type": "string",
+                                "enum": [
+                                  "mention",
+                                  "addressed",
+                                  "contribute"
+                                ],
+                                "description": "When the agent takes part without an @mention in this channel: mention (only when mentioned, or in a thread it is already in; the default), addressed (also when a message is in effect said to it), or contribute (also when it plausibly has something useful to add). Leave the key out for the deployment default (SLAUDE_ENGAGE_DEFAULT, itself mention unless set). Restricted channels always stay at mention. Example: addressed"
+                              },
+                              "mode": {
+                                "type": "string",
+                                "enum": [
+                                  "shadow",
+                                  "on"
+                                ],
+                                "description": "shadow decides and logs but acts exactly as mention does; on acts on the decision. Leave the key out for shadow. Example: shadow"
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Whether the agent takes part in this channel without an @mention, and whether that is live or only logged. Leave the key out for the deployment default at shadow."
                       }
                     },
                     "additionalProperties": false

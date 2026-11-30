@@ -227,10 +227,10 @@ SLAUDE_MODEL=anthropic/claude-sonnet-4-6
 
 # 4. CLI-native fallback (SLAUDE_MODEL unset, ANTHROPIC_MODEL set)
 ANTHROPIC_API_KEY=sk-ant-...
-ANTHROPIC_MODEL=claude-haiku-4-5
+ANTHROPIC_MODEL=claude-haiku-5-5
 
 # 5. Fast-tier override (independent of main model)
-ANTHROPIC_SMALL_FAST_MODEL=claude-haiku-4-5
+ANTHROPIC_SMALL_FAST_MODEL=claude-haiku-5-5
 ```
 
 Per-thread model switching is also available at runtime via `/model` (and `slaude model` MCP) — it calls `Query.setModel()` live and persists to `sessions.model` for resume. The env vars above are the boot default.
@@ -377,6 +377,26 @@ and roles come from a file or the env lists below.
 | `SLAUDE_PANEL_SUPERADMIN` | No | `""` | Comma-separated superadmin identities — the fallback when no role file is mounted. Superadmin gates the destructive controls (reset, mode, force-release). |
 | `SLAUDE_PANEL_OPERATORS` | No | `""` | Comma-separated operator identities. An identity in neither list authenticates but is not authorized (`403`). |
 | `SLAUDE_GUARDRAIL_PROSE_MAX` | No | `4000` | Most characters of always-loaded owner guardrail Guidance per agent. A guardrail that would tip the total over is left out of that agent's prompt (its rules still apply) and the console names it. See [Guardrails](guardrails.md). |
+| `SLAUDE_THREAD_HEAD_MESSAGES` | No | `10` | Earlier replies (besides the thread root) a session's first real turn is shown when it starts inside an existing thread, at most 50. `0` turns the thread head off. Each message is cut to 500 characters and the block to 6,000. See [Engagement](../guides/engagement.md#16-a-session-that-starts-inside-an-existing-thread). |
+| `SLAUDE_THREAD_HEAD_DEADLINE_MS` | No | `1500` | The longest the thread head may delay a first turn, in milliseconds: the Slack read, the author checks and the name lookups together. Past it the turn runs with no head and a late answer is dropped. The read uses a client that never retries and rejects a rate-limited call instead of waiting out Retry-After. |
+| `SLAUDE_ENGAGE_DEFAULT` | No | `mention` | The engage level for a channel that sets no `engage.level` of its own: `mention`, `addressed` or `contribute` (anything else means `mention`). Restricted channels stay at `mention` whatever this says. At `mention` nothing changes. See [Implicit engagement](#implicit-engagement). |
+| `SLAUDE_ENGAGE_WINDOW_MINUTES` | No | `10` | How long after the agent speaks a message still counts as a reply to it (the classifier input's `continuation`, and the window for "another agent spoke last"), and how long the last-speaker record lives. Whole minutes from 1 to 1440; an invalid value means 10. |
+| `SLAUDE_ENGAGE_PROACTIVE_DEFAULT` | No | on | A channel where the agent is proactive and that sets no `engage.level` is `addressed`. `off` (or `0`, `false`, `no`) restores the deployment default (`SLAUDE_ENGAGE_DEFAULT`) for those channels. **With a decision adapter configured, the default on starts shadow classification of unaddressed text in proactive channels on upgrade**; set `off` to avoid it. |
+| `SLAUDE_ENGAGE_DAILY_BUDGET` | No | `2000` | Classifier calls per channel per UTC day. Every message the rules leave open is a call, so the default suits a busy channel. Counted per channel across apps and replicas (Redis when there is one). Over it, a candidate is a counted pass (reason `budget`). A whole number from 1 to 100000; anything else means 2000. See [Implicit engagement](#implicit-engagement). |
+| `SLAUDE_ENGAGE_MINUTE_CEILING` | No | `20` | Classifier calls per channel per minute. A whole number from 1 to 1000; anything else means 20. |
+| `SLAUDE_SLACK_MARKDOWN_BLOCKS` | No | unset | `1`, `true`, `yes` or `on` sends an agent's chat replies, edits and posts as one Slack `markdown` block holding the raw markdown (Slack renders tables, headings, links and lists), instead of converting to mrkdwn. A text over 12,000 characters still goes out as mrkdwn text. Read at post time. Ephemeral messages, file captions, topics, canvases, proactive posts and cards stay mrkdwn. |
+| `SLAUDE_STORAGE` | No | `fs` | `s3` syncs a session's working directory, its transcript directory and runtime skills to an S3-compatible bucket, so the gateway and node topology needs no shared volume. `fs` keeps today's behavior. Anything else refuses to start. See [Remote storage](../deploy/remote-storage.md). |
+| `SLAUDE_S3_ENDPOINT` | With `s3`, for a non-AWS server | unset | The S3 endpoint URL (MinIO, RustFS, SeaweedFS, Garage, R2 and others). Empty means the AWS endpoint for the region. |
+| `SLAUDE_S3_REGION` | No | `us-east-1` | The bucket's region. |
+| `SLAUDE_S3_BUCKET` | With `s3` | unset | The bucket. A process refuses to start in `s3` mode, naming each missing setting, without it and the two credentials. |
+| `SLAUDE_S3_PREFIX` | No | unset | A key prefix, so several clusters can share one bucket. |
+| `SLAUDE_S3_PATH_STYLE` | No | `1` with an endpoint, else `0` | `1` or `0`. Path-style addressing, which most self-hosted servers need. |
+| `SLAUDE_S3_ACCESS_KEY_ID`, `SLAUDE_S3_SECRET_ACCESS_KEY` | With `s3` | unset | The bucket credentials, on the gateway and every node. Scope them to the prefix. |
+| `SLAUDE_SYNC_FLUSH` | No | `turn` | `turn` writes a session's workspace to the bucket after every turn; `idle` writes it when the session goes idle or the node drains. The transcript is written every turn either way. |
+| `SLAUDE_SYNC_STATE_DIR` | No | `$SLAUDE_HOME/.sync-state` | An absolute path where a node keeps its remote-sync markers and the skills sync state. Set it when the worker cannot write `$SLAUDE_HOME`; it must survive a restart. See [Remote storage](../deploy/remote-storage.md#one-machine-a-non-root-worker). |
+| `SLAUDE_SYNC_IGNORE` | No | `node_modules,.cache,__pycache__` | Comma-separated names that never sync, matched against every path segment. Setting it replaces the default. |
+| `SLAUDE_ENGAGE_FORCE_SHADOW` | No | unset | Phase 2 kill switch: `1`, `true`, `yes` or `on` forces every channel to shadow behaviour, whatever its `engage.mode`. Read for every message, never cached. |
+| `SLAUDE_ENGAGE_ACT_PER_HOUR` | No | `12` | Phase 2: acted runs per channel per hour. Past it a run decision is a counted pass (`outcome="cap"`). A whole number from 1 to 10000; anything else means 12. |
 | `SLAUDE_GUARDRAIL_REPLY_QUIET_SECS` | No | `600` | How long an inbound guardrail's reply stays quiet for the same person in the same thread; later drops are silent and audited. |
 | `SLAUDE_GUARDRAIL_APPROVE_TIMEOUT_SEC` | No | `600` | How long an owner guardrail's approval card waits (a tool `approve` and a held reply), at most 3600. A timeout is a deny. On nodes a tool card also ends 30 s before the turn deadline. |
 | `SLAUDE_AUDIT_RETENTION_DAYS` | No | `365` | Days an audit event (`audit_events`: gate decisions, grant changes, console actions) is kept before the periodic sweep deletes it. Applies whether or not the panel is mounted. |
@@ -413,6 +433,17 @@ Deployment walkthrough, role-file example and cross-replica behaviour:
 | `SLAUDE_REMOTE` | No | `0` | `1`/`true`/`yes` enables `/env` and `/remote` (a thread's shell and file tools run in a saved environment: the user's own machine over tailcat or ssh, or a sandbox). Off by default. Also required for shared environments: sync refuses an agent that declares `environment:` while it is off. See the [Environments guide](../guides/environments.md) and the [Remote mode guide](../guides/remote.md). |
 | `SLAUDE_ENV_SSH_ALLOW_PRIVATE` | No | `0` | `1` lets `ssh` [environments](../guides/environments.md) reach private (LAN) address ranges. Metadata, link-local and reserved ranges are always refused; loopback only with `SLAUDE_OUTBOUND_DEV_LOOPBACK=1`. Hosts in `SLAUDE_OUTBOUND_INTERNAL_HOSTS` may reach private ranges without it. |
 | `SLAUDE_TAILCAT_BIN` | No | `tailcat` | Operator override of the tailcat binary path used by `/remote`. Read at call time; the stock image installs `/usr/local/bin/tailcat`. |
+| `SLAUDE_PRIVATE_NOTICES` | No | `on` | A notice the gateway writes itself (a command's answer, "this thread is locked 1on1", "I am set to ignore you", an OAuth link, a failed turn) goes only to the person it is for: an ephemeral message, then a DM, never the channel. `off` (also `0`, `false`) restores the old public posts without a release, as a rollback. State changes other people must know about (`/mode`, `/ignore`, cron edits, `/soul` edits, `/abort`, `/new`) keep one short public line either way. The model's own replies and the permission and approval cards are not affected. |
+
+### File uploads <a id="uploads"></a>
+
+| Name | Required | Default | Description |
+|------|----------|---------|-------------|
+| `SLAUDE_UPLOAD_MAX_BYTES` | No | `1073741824` | Read by the gateway. Largest file an agent may upload, in bytes (Slack's documented per-file maximum is 1 GB). Checked at `upload_begin` against the size the node declares; Slack stores at most the declared size, so a node cannot exceed it by sending more. A larger file is refused with the sizes in the message. Positive integer; an unset, empty or invalid value reads as the default. |
+| `SLAUDE_UPLOAD_COLOCATED_MAX_BYTES` | No | `104857600` | Read by the gateway. Largest file the co-located path may upload (mono, or an older node that sends a path the gateway can read). That path reads the whole file into the gateway's memory (`files.uploadV2`), so it has its own, lower cap. It does not apply to a node's direct upload. Positive integer; an unset, empty or invalid value reads as the default. |
+| `SLAUDE_UPLOAD_ALLOWED_HOSTS` | No | `files.slack.com` | Where upload bytes may be sent: comma-separated exact host names (no suffix matching). The gateway checks Slack's upload URL against it at `upload_begin`, and the node checks it again before sending a byte; both must hold it, so set it on the gateway and on nodes. The default is https on `files.slack.com` (default port, no credentials in the URL) only. A host named here may also be used over plain http and on any port, which is for a test double or a private Slack-compatible host; leave it unset in production. Redirects are never followed. |
+
+How a node uploads a file: see [Uploads from a node](../guides/engagement.md#72-outbound-agent-slack). An agent may upload a regular file under its session working directory or under its per-session scratch directory (`$TMPDIR`, also `$SLAUDE_SCRATCH`), and nothing else under the node's temp area.
 
 ### Metrics & context budget
 
@@ -444,7 +475,7 @@ Two modes for the authorization-code callback when connecting HTTP MCP servers v
 
 # Paste-back (k8s / remote)
 SLAUDE_OAUTH_REDIRECT_URL=https://slaude.example.com/oauth/paste
-# That static page must display `code` and `state` and instruct the user to paste the full callback URL back into the locked Slack thread.
+# That static page must display `code` and `state` and tell the user to copy the full callback URL. They paste it into the *Enter code* form on the private link message, not into the thread.
 
 # Shared always-on loopback (multi-session concurrency behind one port)
 SLAUDE_OAUTH_SHARED_LOOPBACK=true
@@ -560,9 +591,10 @@ Voice mode lets the agent talk in a live call through a browser tab and a browse
 | `gate.tAct` | 0 to 1; the confidence an answer needs before the gate acts on it | `0.8` |
 | `gate.contextMessages` | integer > 0; recent thread messages sent with the decision | `8` |
 | `adapter` | an object whose `type` names a registered adapter; each adapter validates the rest of its block. Absent or `null`: no adapter, and the gate uses the rules decision | absent |
+| `adapter` when `type` is `anthropic` | `model` (optional, default `claude-haiku-5-5`; required when `ANTHROPIC_BASE_URL` is not the public API, else the adapter is disabled at boot), `apiKey` (optional secret reference, below; when set it is sent as `x-api-key` and preferred over the provider variables); no other key. Answers with a small model on the gateway's own model provider, using `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`, or `CLAUDE_CODE_OAUTH_TOKEN`) and `ANTHROPIC_BASE_URL` as the agent's own turns do: no new secret. Without any of those credentials the adapter is disabled at boot. Recommended `timeoutMs`: `4000` | none |
 | `adapter` when `type` is `jev` | `url` (default `https://api.typesafe.ai/v1/systemone`), `model` (default `jev-latest`; pin a version once validated), `apiKey` (required) | none |
 
-`apiKey` is a secret reference, never a value: `env://PERSONA_<NAME>` or `vault://...` (the reference grammar of [provider credentials](../deploy/provider-credentials.md); env references must name a `PERSONA_*` variable). A literal is rejected. The reference is resolved at boot by the gateway's secret resolver; if it does not resolve, the gate keeps its configured mode and uses the rules decision. `TYPESAFE_API_KEY` is also gateway-only. Selecting an adapter sends thread text outside the deployment, so it is an explicit operator choice.
+`apiKey` (required for `jev`, optional for `anthropic`) is a secret reference, never a value: `env://PERSONA_<NAME>` or `vault://...` (the reference grammar of [provider credentials](../deploy/provider-credentials.md); env references must name a `PERSONA_*` variable). A literal is rejected. The reference is resolved at boot by the gateway's secret resolver; if it does not resolve, the gate keeps its configured mode and uses the rules decision. `TYPESAFE_API_KEY` is also gateway-only. Selecting an adapter sends thread text outside the deployment, so it is an explicit operator choice.
 
 ```json
 {
@@ -572,7 +604,36 @@ Voice mode lets the agent talk in a live call through a browser tab and a browse
 }
 ```
 
+An example with the `anthropic` adapter, for implicit engagement only (the mention-path gate stays off):
+
+```json
+{ "timeoutMs": 4000, "gate": { "mode": "off" }, "adapter": { "type": "anthropic", "model": "claude-haiku-5-5" } }
+```
+
 Metrics: `slaude_decision_requests_total{adapter,outcome}` (outcome `ok`, `timeout` or `error`), `slaude_gate_decisions_total{action,source,mode}` and, in shadow mode, `slaude_gate_shadow_disagree_total{would,actual}`. Each decision logs one `[gate]` line with the mode, source, adapter, action, latency, the event key and each answer's value and confidence; message text is never logged.
+
+### Implicit engagement <a id="implicit-engagement"></a>
+
+Lets an agent take part in a channel without an @mention. **Phases 0 and 1 are observe only**: they count and log what the agent would have done, and what a classifier would have said, and change nothing the agent does. The guide ([Joining in without an @mention](../guides/engagement.md#17-joining-in-without-an-mention-implicit-engagement-phase-0)) explains the ladder (safety rules, then the classifier) and how to read the counters. Keys in the persona's `agent.yaml`:
+
+| Key | Values | Default | What it does |
+|-----|--------|---------|--------------|
+| `aliases` | list of up to 8 names | none | Other names the agent answers to. Each is one word of letters and digits, 3 to 32 characters, not a common word, not the agent's own name, not repeated (case and width ignored), one script (no Latin and Cyrillic mix). No other persona may claim the same name. |
+| `channels.<ref>.engage.level` | `mention`, `addressed`, `contribute` | `addressed` when the channel is `proactive: true` (unless `SLAUDE_ENGAGE_PROACTIVE_DEFAULT=off`), else `SLAUDE_ENGAGE_DEFAULT`, else `mention` | `mention`: only when mentioned or already engaged in the thread. `addressed`: also when a message is in effect said to the agent. `contribute`: also when it plausibly has something to add. A restricted channel is always `mention`. An explicit level always wins over the proactive default. |
+| `channels.<ref>.engage.mode` | `shadow`, `on` | `shadow` | `shadow` decides and logs but acts as `mention` does. `on` (phase 2) makes the agent take part when the decision is run, without a mention, in that channel. Independent of the decision gate's `gate.mode`. See [Joining in without an @mention](../guides/engagement.md#phase-2-acting-mode-on). |
+
+Unknown keys under `engage` are rejected. A channel with no `engage` key uses the deployment default. Adding `aliases` or `engage` changes nothing at the default level.
+
+Metrics (phases 0 to 2):
+
+- `slaude_engage_act_total{tier,outcome,level}`: one per run decision in a channel whose mode is `on`. `tier` is `1` or `3`; `outcome` is `acted`, `lost_claim`, `cap`, `forced_shadow`, `classifier_pass` or `error`; `level` is `addressed` or `contribute`. There is no channel label. An acted run logs `[engage] act channel=<id> level=<level> tier=<n> source=<rules|classifier> reason=<reason> ts=<ts> persona=<name> site=<drop|channel_session>`.
+- `slaude_engage_total{tier,outcome,level}`: one per observed message. `tier` is `0`, `1`, `3` or `existing`; `outcome` is `pass`, `run`, `classify` or `existing`; `level` is `addressed` or `contribute`. Counted per Slack app copy of a message.
+- `slaude_engage_truncated_total`: messages whose text was cut to the ladder's 4,000 character bound.
+- `slaude_engage_classifier_total{result,reason,level}`: one per shadow classifier outcome, counted once per message (one app copy owns the call). `result` is `run` or `pass` (what the classifier would have done; nothing acts on it); `reason` is `answer`, `budget`, `breaker`, `timeout`, `error`, `noadapter` or `input`; `level` is `addressed` or `contribute`. There is no channel label.
+
+Each observation logs `[engage] phase0 channel=<id> level=<level> tier=<tier> would=<outcome> reason=<reason> classifier=<queued|skip:<why>>`, and each shadow classifier outcome logs `[gate] engage implicit=<level> tier=<n> action=<run|pass> actual=pass reason=<reason> ms=<ms> key=<channel>:<ts>`, neither with message text. With no adapter configured there is no model call and no history read, and a classify candidate is a counted `noadapter` pass. Nothing is posted.
+
+The decision adapter that answers the classify candidates is deployment configuration (`SLAUDE_DECISION_CONFIG`, see [Decision gate](#decision-gate)), never a per-channel setting. Since this release a configured adapter is built at boot even with `gate.mode` off, so an implicit consult can use it; with the gate off and no adapter configured nothing is built.
 
 ### Skills repo & evolution
 
@@ -581,10 +642,10 @@ Metrics: `slaude_decision_requests_total{adapter,outcome}` (outcome `ok`, `timeo
 | `SLAUDE_SKILLS_REPO` | No | `""` | Git repo URL where runtime-created skills are pushed by `sync_manifest`. Accepts `github:owner/repo` shorthand or full `https`/SSH URL. When unset, `sync_manifest` records skills as local-only entries (survive on PVC only). |
 | `SLAUDE_BACKGROUND_BUDGET_USD` | No | `1` | Daily USD budget for background learning passes and the skill check, per persona. A persona's `background.budgetUsd` overrides it. User turns are never counted. `0` disables background spend. The budget is kept per agent id (a named persona's Slack user id, else the process agent id from `SLAUDE_AGENT_ID` or auth.test), so every tenant's `default` persona shares one budget. |
 | `SLAUDE_BACKGROUND_TIMEZONE` | No | `UTC` | IANA timezone whose midnight-to-midnight day bounds the budget. A persona's `background.timezone` overrides it; an invalid value falls back to `UTC` with a warning. |
-| `SLAUDE_PRICE_TABLE` | No | built-in list prices | Per-model token prices (USD per million tokens: `input`, `output`, `cache_read`, `cache_write`), as inline JSON or a file path when the value does not start with `{`. A custom table replaces the built-in one. Lookup is exact after stripping an `anthropic/` prefix and then a trailing `-YYYYMMDD` snapshot date, so `claude-haiku-4-5-20251001` prices as `claude-haiku-4-5`. The built-in table has no prices for retired or legacy models (Sonnet 4, Opus 4/4.1/4.5, Sonnet 4.5, the 3.x line); add them here. Background runs are priced by the model the CLI reports, so an unset or unpriced `SLAUDE_MODEL` still runs; a reported model with no price ends that run as `error` after one turn. Boot logs one warning naming each configured model the table lacks. |
+| `SLAUDE_PRICE_TABLE` | No | built-in list prices | Per-model token prices (USD per million tokens: `input`, `output`, `cache_read`, `cache_write`), as inline JSON or a file path when the value does not start with `{`. A custom table replaces the built-in one. Lookup is exact after stripping an `anthropic/` prefix and then a trailing `-YYYYMMDD` snapshot date, so `claude-haiku-5-5-20251001` prices as `claude-haiku-5-5`. The built-in table has no prices for retired or legacy models (Sonnet 4, Opus 4/4.1/4.5, Sonnet 4.5, the 3.x line); add them here. Background runs are priced by the model the CLI reports, so an unset or unpriced `SLAUDE_MODEL` still runs; a reported model with no price ends that run as `error` after one turn. Boot logs one warning naming each configured model the table lacks. |
 | `SLAUDE_AUTO_EVOLVE` | No | `1` | Auto-evolve after each substantial user turn. When `1`, the manager injects an internal `<auto-evolve>` prompt so the agent decides whether to save or refine a skill. Set to `0` to disable. |
 | `SLAUDE_SOUL_PARSE_MAX_TOKENS` | No | `8192` | `max_tokens` budget for the SOUL.md reader used by `personas migrate` and `personas export`. Raise when a slower model needs more headroom (thinking-mode providers emit thinking + text blocks that both count). Non-positive or non-finite values fall back to `8192`. |
-| `SLAUDE_SOUL_PARSE_MODEL` | No | `SLAUDE_MODEL` or `claude-haiku-4-5-20251001` | Model `personas migrate` uses to read an old SOUL.md. Defaults to `SLAUDE_MODEL` when set, otherwise `claude-haiku-4-5-20251001`. |
+| `SLAUDE_SOUL_PARSE_MODEL` | No | `SLAUDE_MODEL` or `claude-haiku-5-5-20251001` | Model `personas migrate` uses to read an old SOUL.md. Defaults to `SLAUDE_MODEL` when set, otherwise `claude-haiku-5-5-20251001`. |
 | `SLAUDE_SOUL_CACHE_DIR` | No | `$SLAUDE_HOME/cache` | Where `personas migrate` and `personas export` keep their cache of a model's reading of an old SOUL.md. Nothing at runtime reads it, so a gateway needs no pod-local cache. |
 
 ### Domain records <a id="domain-records"></a>
@@ -655,11 +716,50 @@ something or found a conflict (two accounts with one email) writes one
 | `SLAUDE_BOUNDARY_TIMEOUT_MS` | No | `300` | Most milliseconds the boundary resolver's background read may take. A slower read counts `slaude_boundary_resolve_total{outcome="timeout"}` and leaves the channel unknown; no turn waits for it. `0` means no timeout. |
 | `SLAUDE_BOUNDARY_FILL_INTERVAL_MS` | No | `600000` | How often the gateway's periodic fill completes `boundary_id` and `locator` on rows written without them. `0` disables it. Never runs on a node. |
 | `SLAUDE_BOUNDARY_FILL_MAX_ROWS` | No | `2000` | Most rows one fill tick updates across tables (the boot reconciler stage allows this many per table). A tick that hits the cap continues next tick. |
+| `SLAUDE_MEMORY_BOUNDARIES` | No | `shadow` | Memory places. `off`: no place is computed and nothing is counted, except that a place already bound while the mode was `on` is still read where it was written (rollback). `shadow` (also unset, empty or any unknown value): where each write would go is computed and counted (`slaude_memory_place_total{surface,decision}`, `slaude_memory_place_unknown_total{reason}`); no write changes. `on` (rc.46): saved pages, the checklist, commitments and channel or DM rules are written to the turn's place and read from it, for the personas `SLAUDE_MEMORY_BOUNDARIES_PERSONAS` names (every persona when that is empty); any other persona behaves as `shadow`. With `on` (rc.47) conversation transcripts and thread summaries are kept in the turn's place, thread history is read place first and then the persona's slice, the nightly review runs once per place, lessons upkeep generalises each place's proposals into `self/lessons`, `read_channel` answers for the turn's own channel and `list_cron_jobs` for the turn's own boundary. Read on every call. |
+| `SLAUDE_MEMORY_BOUNDARIES_PERSONAS` | No | (empty) | Comma list of persona names (case-insensitive; the default persona is `default`) that narrows where `SLAUDE_MEMORY_BOUNDARIES=on` applies: the canary. Empty or unset: every persona. A persona outside the list behaves as `shadow`. It never turns anything on by itself. Read on every call. |
 | `SLAUDE_MERGE_NOTICE` | No | `on` | Whether a merge sends its Slack notice (one DM to the person and, when a manager or approver grant activates, one to the persona's manager). `off`, `0`, `false` or `no` sends nothing and marks the ledger row `skipped`. The merge itself is unchanged. Read on every call. |
 | `SLAUDE_MERGE_POINTERS` | No | `on` | Whether a user merge repoints credential bookkeeping pointers (`mcp_credentials.user_id`) from the merged-away record to the survivor before the old record is deleted. The pointer is never read for a decision, so this changes no credential behaviour. `off`, `0`, `false` or `no` skips the step; `slaude domain reconcile --fill-pointers` fills pointers later. A failure in the step never fails the merge. Read on every call. |
 | `SLAUDE_PERSON_SLICES` | No | `off` | Person-slice union for memory READS (slice F). `off` (also unset, empty or any unknown value): nothing runs and every memory and knowledge scope is exactly rc.21's. `shadow`: the legacy scope is still used; in the background the gateway computes which `user-` slices a person who proved several Slack ids could read, compares with the legacy own slice and counts it (`slaude_person_slices_shadow_total{site,outcome}`, `slaude_person_slices_failures_total`, `slaude_person_slices_ms`); a disagreement is logged once per site and reason per minute with counts only. `union` (rc.25): the speaker's, or the job token's `runAs` person's, other Slack ids whose bindings are verified (the acting one too) add their `user-` slices to the read set; an observed or declared id contributes nothing, a name another user also produces is excluded, a thread locked by someone else stays public-only, and a failure or the 250 ms bound falls back to the own slice. Writes never change. Operator tombstones (`slaude domain slice-tombstone`) are honoured. An added slice needs a row in the link table (`slack_identities`) for an account of the same user, so an unlink whose binding cleanup failed still cuts it, and is held for `SLAUDE_PERSON_SLICES_HOLD_HOURS`. Read on every call. Rollback: set it to `shadow` or `off`. |
 | `SLAUDE_PERSON_SLICES_HOLD_HOURS` | No | `24` | The hold on an ADDED Slack id under `SLAUDE_PERSON_SLICES=union`: its slice joins a union only once the binding's own `verified_at` is older than this many hours. The link token is a 15 minute bearer token, so a link redeemed by the wrong person must not open the linked id's whole private slice to the account's other ids at once; the hold is the window to unlink, undo a merge, or tombstone it. `0` disables the hold. An unknown value reads as 24. The new link is audited (`slice.union_link`) when the union or its shadow is on. Read on every call. |
 | `SLAUDE_CREDENTIAL_POINTERS` | No | `off` | Whether a person's credential write and a login or link record the bookkeeping pointer `mcp_credentials.user_id`. Off: no credential write does any extra work (`slaude domain reconcile --fill-pointers` fills pointers on demand). On: the pointer is recorded after the write has committed, in the background, never awaited (a token refresh does not wait for it), and a login or link updates it under a short lock timeout. Nothing reads the pointer for a decision either way. Read on every call. |
+| `SLAUDE_BOX` | No | `off` | Gateway. Whether boxes are applied. `off` (also unset): a sync validates and stores `boxes/` and a persona's `box` key, and nothing reads them; no session, bundle or route changes. `on` (also `1`, `true`, `yes`): each session of a persona that names a box is pinned to the box's current image digest at its first dispatch, its turns go only to a node that offers the box's sandbox tier, and its runtime bundle carries the box. A box that cannot be read or verified refuses the turn; it is never run unboxed. |
+| `SLAUDE_BOX_DEFAULT` | No | unset | Gateway. The box of a persona that names none. Unset: such a persona stays unboxed. Read only when `SLAUDE_BOX` is on. The name `default` resolves to the box shipped in the slaude image when the deploy repository defines no `boxes/default` and the image carries `/app/boxes/default/image.ref` (written at image build from the `BOX_DEFAULT_IMAGES` build argument; an image built without it has no built-in box). See [Boxes](../deploy/boxes.md#the-default-box). |
+| `SLAUDE_BOX_UNBOXED` | No | `allow` | Gateway. What happens to an agent that names a box and cannot be boxed, because its provider credential is of a form no box can use. `allow`: it runs unboxed and the sync warns. `refuse`: its turns are not run (the thread is told why), a node is refused its runtime bundle, and a sync that would deploy such an agent fails with a 422, dry run included. Any other value is an error. Read only when `SLAUDE_BOX` is on. Today every credential form is treated as usable from a box, so this switch has nothing to act on until the provider proxy spike removes one. |
+| `SLAUDE_BOX_TIER` | No | `none` | Node. The sandbox tier this node offers: `none`, `bwrap` or `gvisor`. `none` advertises nothing and the node runs sessions as it always has. Any other value advertises `box/1` and every tier at or below it. An unknown value stops the node rather than being read as `none`. On another tier the node runs its sandboxes through the box supervisor (`SLAUDE_BOXD_SOCKET`) and refuses to start when the supervisor does not answer or cannot run the tier, because it would advertise a sandbox it cannot start. The node process shares a session's files with its sandbox, so it must be able to read and write what the sandbox's user writes: root on either tier, or uid 10001 (the agent user of every box image) on `gvisor`. Not run on a cluster yet: leave it at `none` outside a test. |
+| `SLAUDE_BOXD_SOCKET` | No | `/run/slaude-box/boxd.sock` | Node and box supervisor. The supervisor's control socket, on a volume both containers mount. |
+| `SLAUDE_BOXD_MOUNT_ROOTS` | No | unset | Box supervisor. Colon-separated directories a box may be given read-write (workspaces, config homes); the same as repeating `--mount-root`. The box directory is always one. A request that names a path outside them is refused after `realpath`. |
+| `SLAUDE_BOXD_RO_ROOTS` | No | unset | Box supervisor. Colon-separated directories a box may be given read-only only (the image's own `/app`, for the agent's CLI and the built-in plugin); the same as repeating `--ro-root`. |
+| `SLAUDE_BOX_INIT_DIR` | No | `/usr/local/lib/slaude-box` | Box supervisor. The directory that holds the compiled `box-init` and nothing else; it is mounted read-only into every box. |
+| `SLAUDE_BOXD_CLIENT_UID` | No | unset | Box supervisor. The node process's uid when it is not root: the control socket and each process's stdio socket are given to it. |
+| `SLAUDE_BOX_DIR` | No | `/var/lib/slaude-box` | Node. Where box images, live sessions' homes, parked sessions and the fetch spool live. Read only on a node that offers a sandbox tier. |
+| `SLAUDE_BOX_IMAGE_BUDGET_MB` | No | `15360` | Node. Disk for unpacked box images. Above it the least recently used image that no session on the node needs is removed. `0`: never remove. |
+| `SLAUDE_BOX_REGISTRY_AUTH` | No | unset | Node. `user:password` for the registry box images are pulled from. A node secret: read by the node process only, never passed to a box or to the agent's child process. |
+| `SLAUDE_BOX_PREWARM_TIMEOUT_SEC` | No | `120` | Node. How long a starting node waits for its labels' current box images before it reports ready and fetches the rest on demand. |
+| `SLAUDE_BOX_PULL_TIMEOUT_SEC` | No | `180` | Node. How long a turn waits for an image its node does not hold. Past it the turn fails with a fixed notice; it never runs without its sandbox. |
+| `SLAUDE_NODE_MAX_BOXES` | No | `8` | Node. Most sandboxes running at once on this pod. Checked at start against the supervisor container's memory limit and the box data volume; a pod too small for it refuses to start. A guess until sandbox density is measured. |
+| `SLAUDE_BOX_MEMORY_BUDGET_MB` | No | 85 percent of the supervisor's memory limit | Node. Memory the boxes may reserve in total. |
+| `SLAUDE_BOX_SANDBOX_OVERHEAD_MB` | No | `150` | Node. Added to each box's reserve for the sandbox's own processes. A guess until it is measured. |
+| `SLAUDE_BOX_PRESSURE_IDLE_SEC` | No | `60` | Node. How long a warm session must be idle before it may be parked early to make room for another. |
+| `SLAUDE_BOX_PARK_BUDGET_MB` | No | half the box data volume, or what it has left after images and live sessions | Node. Disk the parked sessions' files may hold. Above it the least recently used parked session is dropped (it is already saved). |
+| `SLAUDE_BOX_REGISTRY` | No | unset | The pipeline that runs `personas render`, not the gateway. The registry and repository prefix images built from `image.build` are pushed under, for example `ghcr.io/example/boxes`. Needed only when a box uses `image.build`. No scheme, tag or credentials: the pipeline's own registry login is used. |
+
+### Memory places <a id="memory-places"></a>
+
+The switch is `SLAUDE_MEMORY_BOUNDARIES` (with the canary list `SLAUDE_MEMORY_BOUNDARIES_PERSONAS`, above). One operator command
+exists for the transition (rc.47). It runs on the gateway or mono host (a node has no database) and, with a local brain, with no
+other slaude process holding it open:
+
+```sh
+slaude memory-places move [--apply] [--persona <name>] [--json]
+```
+
+| Flag | Meaning |
+|------|---------|
+| (none) | Dry run, the default. Finds the pages of the persona's own slice (`agent-<id>`) that belong to one place: a channel's checklist (`self/heartbeat/<channel>`), a thread's `conversations/<session>` page with its summary, and a commitment whose `thread` names a channel. Prints counts and slugs, never page text, and writes nothing. Every other page is listed as a review list and stays persona-wide. A page whose channel is not known in exactly one workspace is on the review list too. |
+| `--apply` | Copies each page into its place (binding the place in the registry first), a conversation with its timeline. It never deletes an original in this release and never overwrites a page the place already holds, so it is safe to rerun; a page the place holds with other text, or a conversation the place holds fewer turns of, is reported as a conflict and left as it is. Exit 1 when any copy failed. |
+| `--persona <name>` | The persona whose agent slice is moved (default `default`). |
+| `--json` | Print the plan and result as JSON (slugs, kinds and statuses, no text). |
 
 ### External MCP env references
 
@@ -687,7 +787,7 @@ ANTHROPIC_API_KEY=sk-ant-...
 # ANTHROPIC_AUTH_TOKEN=...
 # SLAUDE_MODEL=claude-sonnet-4-6
 # ANTHROPIC_MODEL=claude-sonnet-4-6
-# ANTHROPIC_SMALL_FAST_MODEL=claude-haiku-4-5
+# ANTHROPIC_SMALL_FAST_MODEL=claude-haiku-5-5
 
 # --- Home ---
 # SLAUDE_HOME=~/.slaude
@@ -730,7 +830,7 @@ SLAUDE_APPROVERS=
 # SLAUDE_SKILLS_REPO=github:owner/repo
 # SLAUDE_AUTO_EVOLVE=1
 # SLAUDE_SOUL_PARSE_MAX_TOKENS=8192
-# SLAUDE_SOUL_PARSE_MODEL=claude-haiku-4-5-20251001
+# SLAUDE_SOUL_PARSE_MODEL=claude-haiku-5-5-20251001
 
 # --- External MCP vars referenced from .mcp.json ---
 GRAFANA_URL=

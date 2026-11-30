@@ -10,6 +10,34 @@ import { flag } from "./security-switches";
 const DOTENV_REFUSED = new Set(["SLAUDE_PLUGIN_ROOT"]);
 
 // Load a .env file if present (does not override existing process.env)
+/**
+ * The SLAUDE_BOX_UNBOXED value rule (`allow`, the default, or `refuse`),
+ * shared by `env.box.unboxedFallback()` and the sync. It says what happens to
+ * an agent that names a box and cannot be boxed (its provider credential is of
+ * a form no box can use): `allow` runs it unboxed, `refuse` does not run it.
+ * An unknown value is an error, never read as `allow`.
+ */
+export function boxUnboxedFallbackValue(raw: string | undefined): boolean {
+  const v = (raw ?? "").trim().toLowerCase();
+  if (v === "" || v === "allow") return true;
+  if (v === "refuse") return false;
+  throw new Error("SLAUDE_BOX_UNBOXED must be allow or refuse");
+}
+
+/** A whole number of at least 0 from the environment; anything else is the default. */
+function nonNegativeInt(name: string, dflt: number): number {
+  const raw = (process.env[name] ?? "").trim();
+  if (!raw) return dflt;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 0 ? n : dflt;
+}
+
+/** The SLAUDE_BOX switch's value rule (`on` or `off`, default off), shared by `env.box.enabled()` and the sync. */
+export function boxFlagValue(raw: string | undefined): boolean {
+  const v = (raw ?? "off").trim().toLowerCase();
+  return v === "on" || v === "1" || v === "true" || v === "yes";
+}
+
 /** The SLAUDE_REMOTE switch's value rule, shared by `env.remote.enabled()` and the sync (which reads the deployment's variables from a record). */
 export function remoteFlagValue(raw: string | undefined): boolean {
   const v = (raw ?? "0").toLowerCase();
@@ -56,6 +84,12 @@ function req(name: string): string {
 
 let poolWarned = false;
 
+/** A whole number from 1 to `max`; anything else is the default. */
+function posInt(raw: string, fallback: number, max: number): number {
+  const n = Number(raw.trim());
+  return raw.trim() !== "" && Number.isInteger(n) && n >= 1 ? Math.min(n, max) : fallback;
+}
+
 function opt(name: string, fallback = ""): string {
   return process.env[name] ?? fallback;
 }
@@ -74,6 +108,13 @@ function numberAtLeastZero(name: string, fallback: number): number {
   const raw = opt(name, "").trim();
   const n = raw === "" ? NaN : Number(raw);
   return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+/** A non-negative integer variable; unset, empty or invalid falls back. */
+function intAtLeastZero(name: string, fallback: number): number {
+  const raw = (process.env[name] ?? "").trim();
+  const n = raw === "" ? NaN : Number(raw);
+  return Number.isSafeInteger(n) && n >= 0 ? n : fallback;
 }
 
 function intAtLeastOne(name: string, fallback: number): number {
@@ -386,6 +427,9 @@ export const env = {
   /** Gateway: accept a /v1/pending call with no job token from the legacy
    *  identity (old nodes send none). Default on for one release. */
   allowTokenlessPending: (): boolean => flag(opt("SLAUDE_NODE_ALLOW_TOKENLESS_PENDING"), true, false),
+  /** Gateway-generated notices meant for one person go to that person privately (ephemeral, then a DM,
+   *  never the channel). SLAUDE_PRIVATE_NOTICES=off restores the old public posts without a release. */
+  privateNotices: (): boolean => flag(opt("SLAUDE_PRIVATE_NOTICES"), true, true),
   /** Cap on a job token's total life across refreshes, measured from its
    *  first issue (`iat0`). Seconds, or a duration like `6h`. Default 6h. */
   jobTokenMaxAgeSec: (): number => durationEnvSec("SLAUDE_JOB_TOKEN_MAX_AGE", 6 * 3600),
@@ -587,6 +631,51 @@ export const env = {
    */
   decisionConfigRaw: () => opt("SLAUDE_DECISION_CONFIG"),
   /**
+   * Deployment default engage level for a channel whose agent.yaml gives none:
+   * mention (today), addressed or contribute. Anything else reads as mention.
+   */
+  engageDefault: (): "mention" | "addressed" | "contribute" => {
+    const v = opt("SLAUDE_ENGAGE_DEFAULT", "mention").trim().toLowerCase();
+    return v === "addressed" || v === "contribute" ? v : "mention";
+  },
+  /**
+   * How long after the agent speaks the next message from the person it
+   * answered still counts as addressed to it (`SLAUDE_ENGAGE_WINDOW_MINUTES`,
+   * default 10). Also the last-speaker record's lifetime.
+   */
+  engageWindowMinutes: (): number => {
+    const n = Number(opt("SLAUDE_ENGAGE_WINDOW_MINUTES", "10"));
+    return Number.isFinite(n) && n >= 1 ? Math.min(Math.floor(n), 24 * 60) : 10;
+  },
+  /**
+   * Phase 1 classifier budgets (per channel, across apps and replicas).
+   * `SLAUDE_ENGAGE_DAILY_BUDGET`: classifier calls per channel per UTC day
+   * (default 2000). `SLAUDE_ENGAGE_MINUTE_CEILING`: calls per channel per minute
+   * (default 20). Invalid values read as the default.
+   */
+  /**
+   * `SLAUDE_ENGAGE_PROACTIVE_DEFAULT` (default on): a channel where the agent is
+   * proactive and that sets no `engage.level` is `addressed`. `off` (also `0`,
+   * `false`, `no`) restores the deployment default (SLAUDE_ENGAGE_DEFAULT) for
+   * those channels.
+   */
+  engageProactiveDefault: (): boolean => !["off", "0", "false", "no"].includes(opt("SLAUDE_ENGAGE_PROACTIVE_DEFAULT").trim().toLowerCase()),
+  engageDailyBudget: (): number => posInt(opt("SLAUDE_ENGAGE_DAILY_BUDGET"), 2000, 100_000),
+  engageMinuteCeiling: (): number => posInt(opt("SLAUDE_ENGAGE_MINUTE_CEILING"), 20, 1_000),
+  /**
+   * Phase 2 kill switch: truthy (`1`, `true`, `yes`, `on`) forces every channel
+   * to shadow behaviour whatever its engage mode. Read at decision time, never cached.
+   */
+  engageForceShadow: (): boolean => ["1", "true", "yes", "on"].includes(opt("SLAUDE_ENGAGE_FORCE_SHADOW").trim().toLowerCase()),
+  /**
+   * Slack replies as `markdown` blocks (`SLAUDE_SLACK_MARKDOWN_BLOCKS`, default off): the agent's raw markdown is
+   * sent as one block and Slack renders it (tables, headings, links, lists), so `mdToMrkdwn` is skipped. A text
+   * over the block's 12,000-character limit still goes out as mrkdwn. Read at post time.
+   */
+  slackMarkdownBlocks: (): boolean => ["1", "true", "yes", "on"].includes(opt("SLAUDE_SLACK_MARKDOWN_BLOCKS").trim().toLowerCase()),
+  /** Phase 2: acted runs per channel per hour (`SLAUDE_ENGAGE_ACT_PER_HOUR`, default 12); past it a run decision is a pass. */
+  engageActPerHour: (): number => posInt(opt("SLAUDE_ENGAGE_ACT_PER_HOUR"), 12, 10_000),
+  /**
    * Raw `SLAUDE_PRICE_TABLE` (phase D): inline JSON, or a file path when the
    * value does not start with `{`. Parsed by `loadPriceTable`. Empty when unset.
    */
@@ -640,12 +729,20 @@ export const env = {
   wakeMaxMinutes: () => numberAtLeastZero("SLAUDE_WAKE_MAX_MINUTES", 15),
   /** How long a wake's session is kept (`SLAUDE_WAKE_KEEP_DAYS`, default 14). */
   wakeKeepDays: () => intAtLeastOne("SLAUDE_WAKE_KEEP_DAYS", 14),
+  /** Earlier replies a session's first turn in an existing thread is shown, besides the thread root (`SLAUDE_THREAD_HEAD_MESSAGES`, default 10, at most 50; 0 turns the thread head off). */
+  threadHeadMessages: () => Math.min(50, intAtLeastZero("SLAUDE_THREAD_HEAD_MESSAGES", 10)),
+  /** Longest the thread head may delay a first turn, in milliseconds, covering the Slack read, the author checks and the name lookups (`SLAUDE_THREAD_HEAD_DEADLINE_MS`, default 1500). Past it the turn runs with no head. */
+  threadHeadDeadlineMs: () => intAtLeastOne("SLAUDE_THREAD_HEAD_DEADLINE_MS", 1500),
   /** Most always-loaded owner guardrail prose per agent (`SLAUDE_GUARDRAIL_PROSE_MAX`, characters, default 4000). */
   guardrailProseMax: () => intAtLeastOne("SLAUDE_GUARDRAIL_PROSE_MAX", 4000),
   /** How long an inbound guardrail's reply stays quiet for the same person in the same thread (`SLAUDE_GUARDRAIL_REPLY_QUIET_SECS`, default 600). */
   guardrailReplyQuietSec: () => intAtLeastOne("SLAUDE_GUARDRAIL_REPLY_QUIET_SECS", 600),
   /** How long an owner guardrail's approval card waits, tool calls and held replies (`SLAUDE_GUARDRAIL_APPROVE_TIMEOUT_SEC`, default 600, at most 3600). */
   guardrailApproveTimeoutSec: () => Math.min(3600, intAtLeastOne("SLAUDE_GUARDRAIL_APPROVE_TIMEOUT_SEC", 600)),
+  /** Largest file an agent may upload, in bytes (`SLAUDE_UPLOAD_MAX_BYTES`, default 1073741824, Slack's documented per-file maximum). Enforced at upload_begin on declared size. */
+  uploadMaxBytes: () => intAtLeastOne("SLAUDE_UPLOAD_MAX_BYTES", 1_073_741_824),
+  /** Largest file the co-located upload path may send, in bytes (`SLAUDE_UPLOAD_COLOCATED_MAX_BYTES`, default 104857600). That path reads the whole file into the gateway's memory (files.uploadV2). */
+  uploadColocatedMaxBytes: () => intAtLeastOne("SLAUDE_UPLOAD_COLOCATED_MAX_BYTES", 104_857_600),
   /** How long audit events are kept (`SLAUDE_AUDIT_RETENTION_DAYS`, default 365). */
   auditRetentionDays: () => intAtLeastOne("SLAUDE_AUDIT_RETENTION_DAYS", 365),
   /** How often the gateway re-reads the skill roots into the version log, in minutes (`SLAUDE_SKILL_VERSION_RECONCILE_MINUTES`, default 5). */
@@ -809,6 +906,32 @@ export const env = {
     /** Most rows one fill tick updates across tables (default 2000). */
     fillMaxRows: (): number => intAtLeastOne("SLAUDE_BOUNDARY_FILL_MAX_ROWS", 2000),
   },
+  memory: {
+    /**
+     * `SLAUDE_MEMORY_BOUNDARIES` (default `shadow`): the memory places design. `off`: no
+     * place is computed and nothing is counted. `shadow`: where each write WOULD go is
+     * computed and counted beside the write, which is unchanged. `on` (rc.46): saved pages, the checklist, commitments and place-scoped rules
+     * are written to the place and read from it, for the personas `SLAUDE_MEMORY_BOUNDARIES_PERSONAS` names (every persona when empty); any other persona behaves as `shadow`. Read on every call. Anything else
+     * reads as `shadow`.
+     */
+    boundaries: (): "off" | "shadow" | "on" => {
+      const raw = opt("SLAUDE_MEMORY_BOUNDARIES", "shadow").trim().toLowerCase();
+      return raw === "off" || raw === "on" ? raw : "shadow";
+    },
+    /**
+     * `SLAUDE_MEMORY_BOUNDARIES_PERSONAS`: a comma list of persona names that narrows where
+     * `SLAUDE_MEMORY_BOUNDARIES=on` applies (the canary). Empty or unset: every persona. A persona
+     * outside the list behaves as in `shadow`. Names compare case-insensitively; the default
+     * persona is `default`. Read on every call.
+     */
+    placePersonas: (): string[] => csv(opt("SLAUDE_MEMORY_BOUNDARIES_PERSONAS", "")).map((s) => s.toLowerCase()),
+    /** True when the memory places are active for this persona's turns: the mode is `on` and the persona is in the canary list (or the list is empty). */
+    placesOn: (persona: string | null | undefined): boolean => {
+      if (env.memory.boundaries() !== "on") return false;
+      const only = env.memory.placePersonas();
+      return only.length === 0 || only.includes((persona || "default").toLowerCase());
+    },
+  },
   slices: {
     /**
      * `SLAUDE_PERSON_SLICES` (default `off`, slice F). `off`: no resolver call, every
@@ -843,6 +966,113 @@ export const env = {
     credentialPointers: (): boolean => {
       const raw = opt("SLAUDE_CREDENTIAL_POINTERS", "off").trim().toLowerCase();
       return raw === "on" || raw === "1" || raw === "true" || raw === "yes";
+    },
+  },
+  box: {
+    /**
+     * `SLAUDE_BOX` (gateway, default `off`). `on`: a persona that names a box is
+     * pinned to it and dispatched only to a node that offers a sandbox. `off`:
+     * boxes are validated and stored by a sync, and nothing reads them.
+     */
+    enabled: (): boolean => boxFlagValue(opt("SLAUDE_BOX", "off")),
+    /** `SLAUDE_BOX_DEFAULT` (gateway): the box of a persona that names none. Unset: such a persona stays unboxed. */
+    defaultBox: (): string | null => {
+      const v = opt("SLAUDE_BOX_DEFAULT", "").trim();
+      return v ? v : null;
+    },
+    /**
+     * `SLAUDE_BOX_UNBOXED` (gateway, default `allow`): whether an agent that
+     * names a box but cannot be boxed runs unboxed (`allow`) or is refused
+     * (`refuse`). Refuse is for a deployment that no longer offers tier `none`
+     * to boxed agents.
+     */
+    unboxedFallback: (): boolean => boxUnboxedFallbackValue(opt("SLAUDE_BOX_UNBOXED", "allow")),
+    /** `SLAUDE_BOX_DIR` (node, default `/var/lib/slaude-box`): images, live sessions, parked sessions, spool. */
+    dir: (): string => opt("SLAUDE_BOX_DIR", "").trim() || "/var/lib/slaude-box",
+    /**
+     * `SLAUDE_BOXD_SOCKET` (node and supervisor, default `/run/slaude-box/boxd.sock`):
+     * the box supervisor's control socket. Read only on a node whose
+     * `SLAUDE_BOX_TIER` is not `none`.
+     */
+    boxdSocket: (): string => opt("SLAUDE_BOXD_SOCKET", "").trim() || "/run/slaude-box/boxd.sock",
+    /**
+     * `SLAUDE_BOX_IMAGE_BUDGET_MB` (node, default 15360): unpacked box images
+     * kept on the node's disk. Above it the least recently used image that no
+     * session needs is removed. 0: nothing is ever removed.
+     */
+    imageBudgetMb: (): number => nonNegativeInt("SLAUDE_BOX_IMAGE_BUDGET_MB", 15360),
+    /**
+     * `SLAUDE_BOX_REGISTRY_AUTH` (node, optional): `user:password` for the
+     * registry box images are pulled from. A node secret: read by the node
+     * process only, never passed to a box or to the agent's child.
+     */
+    registryAuth: (): string | undefined => opt("SLAUDE_BOX_REGISTRY_AUTH", "").trim() || undefined,
+    /**
+     * `SLAUDE_BOX_PREWARM_TIMEOUT_SEC` (node, default 120): how long a starting
+     * node waits for its labels' current images before it reports ready and
+     * pulls the rest on demand.
+     */
+    prewarmTimeoutSec: (): number => nonNegativeInt("SLAUDE_BOX_PREWARM_TIMEOUT_SEC", 120),
+    /**
+     * `SLAUDE_BOX_PULL_TIMEOUT_SEC` (node, default 180): how long a turn waits
+     * for an image its node does not hold. Past it the turn fails with
+     * BOX_IMAGE_UNAVAILABLE; it never runs unboxed.
+     */
+    pullTimeoutSec: (): number => Math.max(1, nonNegativeInt("SLAUDE_BOX_PULL_TIMEOUT_SEC", 180)),
+    /**
+     * `SLAUDE_NODE_MAX_BOXES` (node, default 8): the most sandboxes this pod runs
+     * at once. A default until the density spike measures one. Checked at boot
+     * against the supervisor's memory limit and the box data volume.
+     */
+    maxBoxes: (): number => {
+      const raw = opt("SLAUDE_NODE_MAX_BOXES", "8").trim();
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n < 1) throw new Error(`SLAUDE_NODE_MAX_BOXES must be a positive integer (got '${raw}')`);
+      return n;
+    },
+    /**
+     * `SLAUDE_BOX_MEMORY_BUDGET_MB` (node, optional): memory the boxes may
+     * reserve in total. Unset: 85 percent of the supervisor container's memory
+     * limit, read at boot.
+     */
+    memoryBudgetMb: (): number | null => {
+      const raw = opt("SLAUDE_BOX_MEMORY_BUDGET_MB", "").trim();
+      if (!raw) return null;
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n < 1) throw new Error(`SLAUDE_BOX_MEMORY_BUDGET_MB must be a positive integer (got '${raw}')`);
+      return n;
+    },
+    /**
+     * `SLAUDE_BOX_SANDBOX_OVERHEAD_MB` (node, default 150): added to each box's
+     * reserve for the sandbox's own processes. A guess until the density spike
+     * measures it.
+     */
+    sandboxOverheadMb: (): number => nonNegativeInt("SLAUDE_BOX_SANDBOX_OVERHEAD_MB", 150),
+    /**
+     * `SLAUDE_BOX_PRESSURE_IDLE_SEC` (node, default 60): how long a warm session
+     * must be idle before it may be parked early to make room for another.
+     */
+    pressureIdleSec: (): number => nonNegativeInt("SLAUDE_BOX_PRESSURE_IDLE_SEC", 60),
+    /**
+     * `SLAUDE_BOX_PARK_BUDGET_MB` (node, optional): disk the parked sessions'
+     * local copies may hold. Unset: half of the box data volume, and never more
+     * than the volume has left after the image budget and the live sessions.
+     */
+    parkBudgetMb: (): number | null => {
+      const raw = opt("SLAUDE_BOX_PARK_BUDGET_MB", "").trim();
+      if (!raw) return null;
+      const n = Number(raw);
+      return Number.isInteger(n) && n >= 0 ? n : null;
+    },
+    /**
+     * `SLAUDE_BOX_TIER` (node, default `none`): the sandbox tier this node offers.
+     * An unknown value is refused rather than read as `none`: a node meant to
+     * sandbox must not quietly run without one.
+     */
+    tier: (): "none" | "bwrap" | "gvisor" => {
+      const v = opt("SLAUDE_BOX_TIER", "none").trim().toLowerCase();
+      if (v === "none" || v === "bwrap" || v === "gvisor") return v;
+      throw new Error("SLAUDE_BOX_TIER must be one of none, bwrap, gvisor");
     },
   },
   remote: {

@@ -1,4 +1,5 @@
 import { db, type SessionRow } from "./schema";
+import type { DbClient } from "./client";
 import { randomUUID } from "node:crypto";
 import { observeSlackChannel } from "../domain/first-sight";
 import { boundaryForCached, locatorOf } from "../domain/boundary-for";
@@ -19,11 +20,13 @@ export type ThreadKey = {
  * their own queries, and never leave it. Every row this module returns to a caller
  * is the shape rc.21 returned, so REST, the console and the node store are unchanged.
  */
-type RawRow = SessionRow & { boundary_id?: string | null; locator?: string | null };
+type RawRow = SessionRow & { boundary_id?: string | null; locator?: string | null; thread_head_at?: number | string | null };
 function publicRow<T extends RawRow | null>(row: T): T {
   if (!row) return row;
-  const { boundary_id: _b, locator: _l, ...rest } = row as RawRow;
-  return rest as unknown as T;
+  const { boundary_id: _b, locator: _l, thread_head_at: _h, box_name, box_digest, ...rest } = row as RawRow;
+  // The box pin (0058) is part of the row only for a pinned session: an
+  // unboxed session's row is the shape it always was.
+  return (box_name && box_digest ? { ...rest, box_name, box_digest } : rest) as unknown as T;
 }
 
 export async function findByThread(k: ThreadKey): Promise<SessionRow | null> {
@@ -41,6 +44,24 @@ export async function findByThread(k: ThreadKey): Promise<SessionRow | null> {
 /** Find the most-recently-updated session for a thread regardless of persona.
  *  Used for "is there any session to populate?" checks (engagement restore,
  *  mention-only recording) where the caller doesn't know which persona to ask for. */
+/**
+ * The boundary a session row belongs to, or null (no row, or the row has none yet). The only
+ * public read of `sessions.boundary_id`: the memory place resolver's first source.
+ */
+export async function boundaryIdOfSession(id: string): Promise<string | null> {
+  const row = await db.one<{ boundary_id: string | null }>("SELECT boundary_id FROM sessions WHERE id = ?", [id]);
+  return row?.boundary_id ?? null;
+}
+
+/** The boundary of the session at a thread key (the same key `findByThread` uses), or null. */
+export async function boundaryIdOfThread(k: ThreadKey): Promise<string | null> {
+  const row = await db.one<{ boundary_id: string | null }>(
+    "SELECT boundary_id FROM sessions WHERE slack_team_id = ? AND slack_channel_id = ? AND slack_thread_ts = ? AND persona_id = ?",
+    [k.team_id, k.channel_id, k.thread_ts, k.persona_id ?? "default"],
+  );
+  return row?.boundary_id ?? null;
+}
+
 export async function findAnyByThread(k: Omit<ThreadKey, "persona_id">): Promise<SessionRow | null> {
   const row = await db.one<RawRow>(
     `SELECT * FROM sessions
@@ -210,6 +231,48 @@ export async function markStarted(id: string): Promise<void> {
   ]);
 }
 
+/**
+ * Sessions created before this change (2026-11-17T06:51:16Z, the time the release candidate was tagged) that
+ * had already started a query had their first turn before the thread head existed. They carry a NULL
+ * marker, and a head in the middle of their conversation would be wrong, so at claim time such a row
+ * is treated as already past its first turn: the marker is claimed and nothing is injected. Sessions
+ * from before the epoch that never started still get a head on their first real turn. During a rolling
+ * deploy a session first started by an older replica after the epoch looks new here and gets a head
+ * on its next turn on a newer one.
+ */
+export const THREAD_HEAD_EPOCH_MS = 1794898276000;
+
+/** Whether a session row predates the thread head and had already run its first turn. */
+export const hadFirstTurnBeforeThreadHead = (row: { created_at: number | string; claude_started: number | boolean }): boolean =>
+  Number(row.created_at) < THREAD_HEAD_EPOCH_MS && Number(row.claude_started) === 1;
+
+/** Whether the session's thread head marker is still unclaimed (a read; the claim is the compare-and-set). */
+export async function threadHeadPending(id: string): Promise<boolean> {
+  const r = await db.one<{ thread_head_at: number | string | null }>(`SELECT thread_head_at FROM sessions WHERE id = ?`, [id]);
+  return !!r && (r.thread_head_at === null || r.thread_head_at === undefined);
+}
+
+/**
+ * Claim the session's thread head (rc.28): true for exactly one caller, once per session. Compare-and-set
+ * on `thread_head_at IS NULL`, so two quick first messages cannot both inject the head, and the answer
+ * outlives any purge (the marker is on the session row, unlike a seen-events row).
+ * `client` is a seam for the migration test; the gateway uses `claimThreadHead`.
+ */
+export async function claimThreadHeadOn(client: DbClient, id: string, at: number = Date.now()): Promise<boolean> {
+  const r = await client.run(`UPDATE sessions SET thread_head_at = ? WHERE id = ? AND thread_head_at IS NULL`, [at, id]);
+  return (r.changes ?? 0) > 0;
+}
+
+export const claimThreadHead = (id: string, at: number = Date.now()): Promise<boolean> => claimThreadHeadOn(db, id, at);
+
+/** Give the marker back after a turn that claimed it never started: only if it still holds this claim's timestamp. */
+export async function releaseThreadHeadOn(client: DbClient, id: string, at: number): Promise<boolean> {
+  const r = await client.run(`UPDATE sessions SET thread_head_at = NULL WHERE id = ? AND thread_head_at = ?`, [id, at]);
+  return (r.changes ?? 0) > 0;
+}
+
+export const releaseThreadHead = (id: string, at: number): Promise<boolean> => releaseThreadHeadOn(db, id, at);
+
 export async function setStatus(id: string, status: string): Promise<void> {
   await db.run(`UPDATE sessions SET status = ?, updated_at = ? WHERE id = ?`, [
     status,
@@ -219,7 +282,8 @@ export async function setStatus(id: string, status: string): Promise<void> {
 }
 
 export async function clearStarted(id: string): Promise<void> {
-  await db.run(`UPDATE sessions SET claude_started = 0, updated_at = ? WHERE id = ?`, [
+  // A restart with no transcript is a new first turn: the thread head is owed again.
+  await db.run(`UPDATE sessions SET claude_started = 0, thread_head_at = NULL, updated_at = ? WHERE id = ?`, [
     Date.now(),
     id,
   ]);

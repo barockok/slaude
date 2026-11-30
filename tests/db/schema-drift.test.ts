@@ -20,6 +20,9 @@ const PG_ONLY_TABLES = new Set([
   "persona_sync_state",
   "schema_migrations",
   "node_revocations", // gateway-side node credential revocation; sqlite skips revocation
+  "boxes", // boxes + box_versions + boxes_manifest (0055 to 0057): declared by a persona sync, Postgres-only like personas
+  "box_versions",
+  "boxes_manifest",
 ]);
 
 // Shared tables that intentionally carry no tenant_id on Postgres: dedup and
@@ -55,6 +58,7 @@ const NO_TENANT_TABLES = new Set([
   "boundaries",
   "user_aliases",
   "link_token_uses", // single-use ledger of portal link tokens (0040), keyed by the token id, like accounts
+  "memory_scopes", // memory places registry (0054): keyed by the derived source id, agent and boundary ids are soft references
   "slice_tombstones", // operator tombstones for the memory union (0052), keyed by user id with no foreign key so they survive a merge
   "user_merges", // merge ledger (0041), deployment-global like users; survivor and loser ids are deliberately not foreign keys
   "merge_proposals", // a pair of users a human settles (0041)

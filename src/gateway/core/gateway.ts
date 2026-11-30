@@ -26,8 +26,17 @@ import type { CommitmentRow } from "../../db/commitments";
 import { onProactiveReaction, onProactiveReply, type FeedbackDeps } from "../../proactive/feedback";
 import { proactiveReplyBlock, proactiveWorkBlock } from "../../proactive/reply-context";
 import type { PromiseTransport } from "../../proactive/promises";
-import type { ProactiveTransport } from "../../proactive/dispatch";
 import { channelSessionOn, channelSessionWakes, proactiveFor } from "../../soul/proactive";
+import { aliasesFor, engageFor } from "../engage/setting";
+import { observeEngage, type ImplicitRun } from "../engage/observe";
+import { clearAgentRecord, forgetConversationMessage, noteAgentMessage, noteConversation } from "../engage/record";
+import { AGENT_BOT_ID, conversationLog, logKey, setConversationLogRedis, toThreadMsg } from "../engage/conversation-log";
+import { setLastSpeakerRedis } from "../engage/last-speaker";
+import { engageState, setEngageRedis } from "../engage/budget";
+import { gateClassifier } from "../engage/gate-classifier";
+import { buildImplicitInput } from "../engage/input";
+import { errorCode } from "../engage/input";
+import type { ShadowDeps } from "../engage/shadow";
 import { ledgerTurnRun, type TurnPass } from "../../background/skill-check";
 import { mutateOverride, FIELD_ALIASES } from "../../soul/overrides";
 import * as SoulOverrides from "../../db/soul-overrides";
@@ -84,7 +93,12 @@ import { turnKindOf } from "../../remote/definitions/decision";
 import type { Surface, SurfaceFactory, SessionBinding } from "./surface";
 import { surfaceOfSession } from "./surface";
 import { createSkillsMcp, SKILLS_MCP_NAME } from "../../skills/mcp-tools";
-import { startSkillVersionReconciler } from "../../skills/versions";
+import { noteSkillChanged, startSkillVersionReconciler } from "../../skills/versions";
+import { GLOBAL_SCOPE, skillDirFor, startSkillMirror } from "../../skills/remote-sync";
+import { normaliseSkillNames } from "../../skills/name-migration";
+import { startStorageSweeper } from "./storage-sweeper";
+import { objectStore, storageMode } from "../../storage";
+import { storageSweepConfig } from "../../storage/config";
 import { createSessionMcp, SESSION_MCP_NAME } from "../../agent/session-mcp";
 import { createKbMcp, KB_MCP_NAME, type BrainToolDeps } from "../../knowledge/mcp-tools";
 import { createV1Api } from "../api";
@@ -103,6 +117,7 @@ import { makePubSub, type PubSub } from "../../queue/pubsub";
 import { makePanelLock, type PanelLock } from "../../queue/panel-lock";
 import { createPanelApi } from "../panel/api";
 import { dbInventorySources, startPluginInventory } from "./plugin-inventory";
+import { startBoxInventory } from "./box-inventory";
 import { createPortalApi } from "../portal/api";
 import { createDeployApi } from "../deploy/api";
 import { createBrainImportApi } from "../brain-import/api";
@@ -120,21 +135,30 @@ import { brainMode } from "../../knowledge/brain-config";
 import { syncKbWikis } from "../../knowledge/brain-sync";
 import { scheduleNightlyMaintenance } from "../../knowledge/brain-cycle";
 import { trackBrainWork, whileClosing } from "../../knowledge/brain-work";
-import { agentSourceId, channelTrustFor, resolveBrainScope, type ChannelTrust } from "../../knowledge/scope";
+import { agentSourceId, channelTrustFor, resolveBrainScope, underLock, type ChannelTrust } from "../../knowledge/scope";
 import { gather } from "../../knowledge/gather";
-import { gateRunnerFromEnv, type GateRunner } from "../gate/runner";
-import { buildGateInput, type GateContextDeps } from "../gate/context";
-import type { GateAction, Trust } from "../gate/types";
+import { gateKey, gateRunnerFromEnv, type GateConsult, type GateRunner } from "../gate/runner";
+import { buildGateInput, isAgentAuthor, type GateContextDeps } from "../gate/context";
+import type { GateAction, ImplicitLevel, Trust } from "../gate/types";
 import { providerSecretResolver } from "../api/tenants";
 import { parseRef } from "../../secrets";
 import { channelWorkspaceDir, proactiveWorkspaceDir } from "../../agent/workspace-claim";
 import { channelSessionKey, isChannelSessionKey, isRootChannelEvent, neutraliseEnvelopeTags, refusalAtRoot } from "./channel-session";
+import { routeReload } from "./reload-route";
+import { runBoxCommand } from "./box-command";
+import { forcedRefreshNotice, storedBoxRefreshDeps } from "./box-refresh";
+import { defaultBoxPinDeps } from "./box-pin";
+import { makeAuthorFilter } from "./author-filter";
+import { buildThreadHead, fetchThreadSlice, type ThreadMsg } from "./thread-head";
 import { isSyntheticThread } from "../../web/shared/surfaces";
 import { PanelChatRefused } from "../panel/api";
 import { wakeGateConfig, WakeTargetBusyError, type WakeRunOptions, type WakeTransport } from "../../proactive/wake";
 import { wakeRefusal } from "../../proactive/wake-guard";
 import { MUST_REPLY_INSTRUCTION, mustReplyEffect } from "../../agent/must-reply";
-import { inboundGuidance, inboundVerdict, installOwnerGuardrails, makeReplyQuiet, type InboundVerdict } from "./owner-guardrails";
+import { inboundGuidance, inboundVerdict, installOwnerGuardrails, type InboundVerdict } from "./owner-guardrails";
+import { privateSender, type PrivateClass } from "../slack/private";
+import { notifyTurnFailure } from "../slack/failure-notice";
+import { OAUTH_PASTE_ACTION, OAUTH_PASTE_VIEW, oauthLinkBlocks, oauthPasteModal, readOAuthPasteValue } from "../slack/oauth-paste";
 import { auditFiring } from "../../guardrails/audit";
 import { wakeStatusText } from "../../proactive/wake-status";
 import type { WakeToolDeps } from "../../proactive/wake-tools";
@@ -146,12 +170,15 @@ import { recordSkillUse } from "../../skills/usage";
 import { scrubChildEnv, withoutKeys } from "../../agent/child-env";
 import { providerSelectingNames } from "../../agent/provider-env";
 import { memoryScopeFor, withClaimLock } from "../../memory/scope";
+import { placeFor } from "../../memory/place";
+import { managerDmPlace } from "../../memory/dm-place";
 import { getPersonaRegistry, labelsInUse, livePersona, managedPersonaProvider, onPersonaRegistryInstalled, skillsAllowedFor } from "../../persona/registry";
 import { makeLabelMonitor } from "../../queue/label-status";
 import { isInteractiveOrigin, turnBrainScope, type GateInput } from "../../knowledge/gated-dispatch";
 import { personaKbs, personaKbSourceIds } from "../../knowledge/persona-kb";
 import { resolveUserName } from "../slack/users";
-import { downloadAttachments, type SlackFile } from "../slack/attachments";
+import { type SlackFile } from "../slack/attachments";
+import { downloadInboundFiles } from "../slack/attachments-remote";
 import * as Sessions from "../../db/sessions";
 import * as SeenEvents from "../../db/seen-events";
 import * as PendingGates from "../../db/pending-gates";
@@ -161,7 +188,6 @@ import { auditIgnore, auditOneOnOne, auditSoulOverride } from "../../audit/event
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
 import { bridgeExternalMcp, connectableServers, loadExternalMcp, privateOverrides, sessionExternalMcp } from "./external-mcp";
 import { connectText, createMcpBridge, reauthText, type McpBridge } from "./mcp-bridge";
-import { createSourceReader, oauthOnlyWatches, unservedWatches } from "../../proactive/source-reader";
 import { parseRunAs } from "../../agent/credential-owner";
 import * as SlackOauthFlows from "../../db/slack-oauth-flows";
 import { randomBytes } from "node:crypto";
@@ -214,6 +240,12 @@ export interface GatewayHandle {
   /** `/brain-import/*` — persona memory migration (own token). Optional so
    *  test doubles needn't implement it. */
   fetchBrainImport?(req: Request): Promise<Response | null>;
+  /** TEST SEAM ONLY. The decision-gate consult, so the implicit path (no call site yet) can be pinned. */
+  __consultGate?(
+    args: any,
+    o: { mentionsAgent: boolean; personaId?: string; continuation?: boolean; implicit?: ImplicitLevel },
+    actual: GateAction,
+  ): Promise<GateConsult | undefined>;
   /** TEST/SIM SEAM ONLY. The pending-gate source behind /v1/pending. */
   __pendingSource(): PendingSource;
   /** TEST/SIM SEAM ONLY. Live per-session MCP contexts built by the resolver.
@@ -226,8 +258,6 @@ export interface GatewayHandle {
   __resolveMcp(sessionId: string): Promise<Record<string, McpServerConfig> | undefined>;
   /** Test seam: how this gateway delivers promise checks (phase E). */
   __promises?: PromiseTransport;
-  /** Test seam: how this gateway dispatches heartbeat ask/act turns. */
-  __proactive?: ProactiveTransport;
   __wake?: WakeTransport;
   /** TEST SEAM: the mono process's voice call registry. */
   __voiceCalls?: VoiceCalls;
@@ -302,6 +332,30 @@ async function threadTail(client: any, channel: string, threadTs: string, latest
 
 const STATUS_THINKING = { text: "thinking", emoji: ":thought_balloon:" };
 
+/** How a message is handed to handleMessage. */
+/** A surface that adds no reaction while `quiet()` is true: an implicit turn that passes must leave none anywhere. */
+export function quietReactions(surface: Surface, quiet: () => boolean): Surface {
+  return new Proxy(surface, {
+    get(target, prop) {
+      if ((prop === "react" || prop === "unreact") && (target as any)[prop]) {
+        const inner = (target as any)[prop].bind(target);
+        return async (i: unknown) => (quiet() ? undefined : inner(i));
+      }
+      const v = (target as any)[prop];
+      return typeof v === "function" ? v.bind(target) : v;
+    },
+  });
+}
+
+type HandleDispatch = {
+  suppress?: boolean;
+  personaId?: string;
+  engagedBefore?: boolean;
+  channelSession?: boolean;
+  /** Implicit engagement: the message was not an @mention. The first turn says so and the model may pass. */
+  implicit?: boolean;
+};
+
 type SessionRoute = {
   ctx: SlackContext;
   /** The interaction Surface for this session. Built once; reads ctx live (getters). */
@@ -319,6 +373,8 @@ type SessionRoute = {
    *  back (a passing mention is not an invitation). Undefined when the turn did
    *  not come from a mention. Set per turn. */
   engagedBefore?: boolean;
+  /** This turn was started by implicit engagement (no @mention): the Stop guard does not force a reply, so a model that says nothing is a pass. Set per turn. */
+  implicit?: boolean;
   /** Slack message ref for the live todo tracker posted by the TodoWrite interceptor.
    *  Cleared at the start of each new user turn so each request gets a fresh block. */
   todoRef?: string;
@@ -361,6 +417,9 @@ type SessionRoute = {
 };
 
 export interface GatewayOptions {
+  /** How a token becomes a Slack client for read-only lookups (names, the thread head). Defaults to a real
+   *  no-retry WebClient; a test supplies a fake so nothing depends on an ambient token or the network. */
+  lookupClientFactory?: import("../panel/lookup-clients").LookupClientFactory;
   /** Override how a Surface is built per session. Defaults to a SlackSurface over the
    *  transport client — the extension seam for future surfaces. */
   surfaceFactory?: SurfaceFactory;
@@ -467,6 +526,7 @@ export function bindingFor(ctx: SlackContext): SessionBinding {
     get threadRef() { return ctx.postTarget === "channel" ? undefined : ctx.threadTs; },
     get inboundRef() { return ctx.inboundTs; },
     get userId() { return ctx.userId; },
+    get replyTo() { return ctx.origin === "slack" ? ctx.answers : undefined; },
     get teamId() { return ctx.teamId; },
     requestApproval: (r) => ctx.requestApproval!(r),
     reloadSession: (prompt?) => ctx.reloadSession?.(prompt) ?? false,
@@ -558,6 +618,14 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         ? makeQueueDispatch(agent)
         : null;
   if (queueDispatch) console.log("[slaude] gateway role: turns dispatch to the node queue");
+
+  /**
+   * Reload a session wherever it runs: here, or on the node that holds its live query. The gateway's own
+   * manager only knows the sessions it booted, so with a node queue a reload on that manager alone cannot reach a
+   * node session. Every reload in this file goes through here (tests/gateway/reload-routing.test.ts).
+   */
+  const reloadSession = (sessionId: string, prompt?: string): boolean =>
+    routeReload((id, p) => agent.reload(id, p), queueDispatch ? (id, p) => queueDispatch.reload(id, p) : null, sessionId, prompt);
 
   // Nodes seed MCP credentials only from the gateway's store, so credentials
   // still on disk from before the store existed are imported once. Insert-only
@@ -760,8 +828,11 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
   // Wrap a session's Surface so its user-visible writes are suppressed while
   // the panel lock is held (design §Active-surface lock, outbound gate). No-op
   // passthrough when the panel is off, so non-panel deploys are byte-identical.
-  const wrapSurface = (surface: Surface, sessionId: string): Surface =>
-    quietForVoice(panelInfra ? suppressibleSurface(surface, sessionId, panelHeldAsync) : surface, sessionId);
+  const wrapSurface = (surface: Surface, sessionId: string, implicitTurn = false): Surface =>
+    quietReactions(
+      quietForVoice(panelInfra ? suppressibleSurface(surface, sessionId, panelHeldAsync) : surface, sessionId),
+      () => implicitTurn || routes.get(sessionId)?.implicit === true,
+    );
 
   // Outbound content client. When SLACK_USER_TOKEN (xoxp) is set, agent replies,
   // edits, reactions and uploads go out AS the real Slack user account rather than
@@ -806,6 +877,28 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     if (!personaId || personaId === "default") return defaultOutClient(app);
     return livePersona(personaId)?.outClient ?? defaultOutClient(app);
   };
+  // A dispatch moved a session to a new box image because the box's newest
+  // version is forced: the person whose message met it is told, privately.
+  // A turn nobody sent (cron, a wake, the panel) has no one to tell.
+  queueDispatch?.onBoxRefreshed?.((n) => {
+    if (n.meta.origin !== "slack" || !n.meta.userId) return;
+    void (async () => {
+      try {
+        const res = await privateSender.send(outClientForPersona(n.meta.personaId, n.meta.apiAppId ? { apiAppId: n.meta.apiAppId, teamId: n.meta.teamId } : undefined), {
+          cls: "info",
+          kind: "box_refreshed",
+          userId: n.meta.userId,
+          channel: n.meta.channelId,
+          // A channel session's turn is answered at root; a thread's notice goes in the thread.
+          ...(n.meta.channelSession || n.meta.threadTs === n.meta.eventTs ? {} : { thread: n.meta.threadTs }),
+          text: forcedRefreshNotice({ box: n.box, note: n.note }),
+        });
+        if (res === "dropped") console.warn(`[box] session=${n.sessionId}: the refresh notice reached no one`);
+      } catch (e) {
+        console.error(`[box] session=${n.sessionId}: the refresh notice failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    })();
+  });
   // The persona an app is registered for (`slack-app add --persona`, `slack_apps.persona_id`). What is addressed to the
   // app's own bot (a DM, an @mention of it, a reply in a thread it is engaged in) runs as that persona, so a second
   // Slack app is a second persona on the same gateway and nodes, posting through its own bot. 'default' (what a
@@ -816,7 +909,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
   // retries, rate limits rejected; never the posting client) for the bot of the
   // app the row was recorded with, else the persona's latest app, else the
   // deployment's own bot.
-  const lookupClients = createLookupClients();
+  const lookupClients = createLookupClients(opts.lookupClientFactory);
   const panelNameClient = async (ctx: NameContext): Promise<SlackNameClient | null> => {
     const persona = ctx.persona && ctx.persona !== "default" ? ctx.persona : undefined;
     const tokenFor = (app: AppRef): string | undefined => {
@@ -941,41 +1034,10 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
    *  the managed persona's config; files only with the operator's opt-in). */
   const bridgeServers = (claims: JobClaims) =>
     bridgeExternalMcp(claims.persona && claims.persona !== "default" ? claims.persona : undefined, { label: jobLabel(claims) });
-  /** Boot warning: a watched server a session mounts but the bridge does not
-   *  serve (a file-configured server without the opt-in) is never read. */
-  const warnUnservedWatches = (): void => {
-    const personas = ["default", ...getPersonaRegistry().list().map((p) => p.name)];
-    for (const p of new Set(personas)) {
-      try {
-        const watch = proactiveFor(p).watch;
-        if (!watch.length) continue;
-        const named = p === "default" ? undefined : p;
-        for (const name of unservedWatches(watch, sessionExternalMcp(named, loadExternalMcp()), bridgeExternalMcp(named))) {
-          console.warn(
-            `[proactive] persona=${p} watch "${name}": the MCP bridge does not serve it, so the heartbeat cannot read it; a file-configured server needs SLAUDE_MCP_BRIDGE_ALLOW_FILE_CONFIG=1`,
-          );
-        }
-        // Mono: /mcp global connect writes the agent's OAuth grant into the
-        // CLI's own store, which the bridge neither reads nor may refresh (the
-        // CLI rotates it), so a server with no config headers is not readable.
-        if (env.role() === "mono") {
-          for (const name of oauthOnlyWatches(watch, bridgeExternalMcp(named))) {
-            console.warn(
-              `[proactive] persona=${p} watch "${name}": it has no config headers, so the heartbeat would need the agent's OAuth connection, which on mono lives in the agent CLI's own store and is not used; the source is skipped when it asks for auth`,
-            );
-          }
-        }
-      } catch (e) {
-        console.warn(`[proactive] persona=${p}: could not check watched sources: ${e instanceof Error ? e.message : String(e)}`);
-      }
-    }
-  };
   const backgroundSlack: SchedulerSlack = {
     // As the bot of the app the message names; on a multi-app transport a
     // post that does not name both app id and team is refused (cardPoster).
     post: cardPoster(t),
-    // Mono keeps the agent's OAuth grants in the CLI's own store (persistTokens).
-    ...(env.role() === "mono" ? { agentOAuthInCli: true } : {}),
     managers: backgroundManagers,
     digestRecipient: () => digestRecipientOf(soulData()),
   };
@@ -1001,6 +1063,54 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     .catch((e) => console.error("[gates] boot sweep failed:", e));
   // The skill version log: reconcile now, then on a timer. Best effort, never blocks boot.
   const stopSkillVersionReconciler = startSkillVersionReconciler();
+  // Runtime skills over the object store (SLAUDE_STORAGE=s3): this replica mirrors what nodes write and
+  // records each arrival in the version log at once instead of waiting for the reconciler's next sweep.
+  let stopSkillMirror: () => Promise<void> = async () => {};
+  // Agent-written skills whose frontmatter name is a title cannot be called by their slug; write_skill now names by slug, and
+  // this renames the older ones once (idempotent, best effort).
+  const renameSkillsBySlug = (): void => {
+    try {
+      normaliseSkillNames();
+    } catch (e) {
+      console.error("[skills] renaming skills by slug failed:", e);
+    }
+  };
+  if (storageMode() === "s3" && env.role() === "gateway") {
+    void startSkillMirror({
+      store: objectStore()!,
+      seed: true,
+      bus: makePubSub({ redis: getRedis(), sub: getSubRedis() }),
+      onPulled: (scope, slug) => noteSkillChanged(scope === GLOBAL_SCOPE ? undefined : scope, slug, skillDirFor(scope, slug)),
+    })
+      .then((mirror) => {
+        stopSkillMirror = () => mirror.stop();
+        // After the mirror is up, so each rewrite is published to the store and pulled by the nodes.
+        renameSkillsBySlug();
+      })
+      .catch((e) => console.error("[skills] remote mirror failed to start:", e));
+  } else {
+    renameSkillsBySlug();
+  }
+  // Bucket cleanup (SLAUDE_STORAGE_SWEEP, off unless asked for): directories nothing has written to for a long time and
+  // attachments no node collected. One replica sweeps per day (a Redis lock); a unit with a pending flush is never swept.
+  let stopStorageSweeper = (): void => {};
+  if (storageMode() === "s3" && env.role() === "gateway") {
+    const sweepCfg = storageSweepConfig();
+    if (sweepCfg.mode !== "off") {
+      console.log(`[storage-sweep] ${sweepCfg.mode}: units idle over ${sweepCfg.retainMs / 86_400_000} days, inbox objects over ${sweepCfg.inboxTtlMs / 3_600_000} hours`);
+      stopStorageSweeper = startStorageSweeper({
+        store: objectStore()!,
+        redis: getRedis(),
+        keys: makeKeys(),
+        cfg: sweepCfg,
+        // A session started over with /new is closed: its home goes in this tick. A row that is missing is NOT called
+        // closed (a restored database must not delete homes); such a home ages out with the other units.
+        ...(env.box.enabled()
+          ? { sessionClosed: async (id: string) => ((await Sessions.findById(id).catch(() => null))?.slack_thread_ts ?? "").startsWith("channel-archived:") }
+          : {}),
+      });
+    }
+  }
   // Domain sessions, slice D: the periodic boundary fill, started once Slack auth knows the workspaces.
   let boundaryFillStopped = false;
   let stopBoundaryFill: () => Promise<void> = async () => {
@@ -1028,7 +1138,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     if (env.remote.enabled()) {
       void sweepIdleSandboxes(undefined, (ch, ts) => {
         if (queueDispatch) return;
-        for (const [sid, r] of routes) if (r.ctx.channel === ch && (r.ctx.threadTs ?? r.ctx.inboundTs) === ts) agent.reload(sid);
+        for (const [sid, r] of routes) if (r.ctx.channel === ch && (r.ctx.threadTs ?? r.ctx.inboundTs) === ts) reloadSession(sid);
       }).catch((e) => console.error("[env] idle sweep failed:", e));
     }
   }, 5 * 60 * 1000);
@@ -1046,6 +1156,15 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     ctx.turnSessionId ??= sessionId;
     ctx.turnSignal ??= () => (typeof agent.sessionSignal === "function" ? agent.sessionSignal(sessionId) : undefined);
   };
+
+  // A turn that starts anywhere but a person's Slack message (a cron run, a wake or heartbeat turn, the
+  // panel) is a first real turn too: it spends the session's thread head marker, so a human reply that
+  // comes later is not given a head in the middle of a conversation the agent already had. Best effort.
+  const spendThreadHead = (sessionId: string): Promise<void> =>
+    Sessions.claimThreadHead(sessionId).then(
+      () => {},
+      (e) => console.warn(`[thread-head] could not spend the marker session=${sessionId}: ${e instanceof Error ? e.message : typeof e}`),
+    );
 
   const cronScheduler = new CronScheduler({
     agent,
@@ -1066,6 +1185,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         }
       : {}),
     onExecute: (job, sessionId) => {
+      void spendThreadHead(sessionId);
       // Register a route so cron sessions get Slack MCP tools + event handling.
       const jobPersonaId = job.personaId !== "default" ? job.personaId : undefined;
       // The app the job was created under: it posts as that app after a
@@ -1083,6 +1203,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         postTarget: job.target,
         personaId: jobPersonaId,
         origin: "cron",
+        cronJobId: job.id,
       };
       ctx.requestApproval = (req) =>
         approvals.request({
@@ -1093,7 +1214,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
           ...req,
           persona: ctx.personaId,
         });
-      ctx.reloadSession = (prompt?) => agent.reload(sessionId, prompt);
+      ctx.reloadSession = (prompt?) => reloadSession(sessionId, prompt);
       noteTurnSender(sessionId, ctx);
       routes.set(sessionId, { ctx, surface: wrapSurface(surfaceForCtx(ctx), sessionId), spoke: false, silent: true });
     },
@@ -1146,6 +1267,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       { team_id: teamId, channel_id: channelId, thread_ts: threadTs, persona_id: persona ?? "default" },
       target.channelSession ? { workingDir: channelWorkspaceDir(run.agentId, channelId) } : target.sharedFolder ? { workingDir: proactiveWorkspaceDir(run.agentId) } : {},
     );
+    await spendThreadHead(session.id);
     if (target.engage) await Sessions.setEngaged(session.id, true);
     // A thread a heartbeat post just opened has no app of its own yet: the
     // post's app is stamped on it, so this turn (and a later reply's) speaks
@@ -1172,7 +1294,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       ? refuseApprovalInWake
       : (req) => approvals.request({ channel: ctx.channel, threadTs: ctx.threadTs, sessionId: session.id, app, ...req, persona: ctx.personaId });
     if (target.wake) ctx.wake = { runId: run.runId, deps: wakeToolDeps, channelSession: channelId };
-    ctx.reloadSession = (prompt?) => agent.reload(session.id, prompt);
+    ctx.reloadSession = (prompt?) => reloadSession(session.id, prompt);
     noteTurnSender(session.id, ctx);
     // A channel wake runs only with the route to itself. A person's turn on it
     // must not end up answering as the wake: `busy` keeps a wake back while a
@@ -1283,43 +1405,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       const persona = row.personaId && row.personaId !== "default" ? row.personaId : undefined;
       const session = await promiseSession(row);
       const app: AppRef = { apiAppId: session?.slack_app_id ?? undefined, teamId: teamId ?? undefined };
-      await outClientForPersona(persona, app).chat.postMessage({ channel: row.channelId, thread_ts: row.threadTs, text }); // runtime-ui: gateway notice, card or command reply
-    },
-  };
-
-  // Heartbeat ask/act (src/proactive/dispatch.ts): the item's turn goes into
-  // the thread of the post the round just made, as the agent. The thread is
-  // new, so no /1on1 lock is expected; one taken since would make the turn
-  // run as that person, so it is refused. The initiator is the agent's own id
-  // in a DM as in a channel: no person sent this turn, and the route's
-  // userId is what manager-only tools and the brain gate's isManager read,
-  // so a DM recipient (often the manager) must not lend the turn their
-  // rights. A human reply rewrites the route with its real sender. Engaged,
-  // so that reply continues the thread.
-  backgroundSlack.proactive = {
-    dispatch: async (post, envelope, run, personaId) => {
-      if (!post.messageTs) throw new Error("the post has no message ts");
-      if (!post.teamId) throw new Error("no Slack team is known for this post");
-      if (await OneOnOne.find(post.channelId, post.messageTs)) throw new Error("the post's thread has a /1on1 lock; a heartbeat turn runs only as the agent");
-      const persona = personaId && personaId !== "default" ? personaId : undefined;
-      await dispatchThreadTurn(
-        {
-          teamId: post.teamId,
-          channelId: post.channelId,
-          threadTs: post.messageTs,
-          personaId: persona,
-          userId: post.agentId,
-          engage: true,
-          appId: post.appId,
-          // Only a channel post's thread shares the proactive folder: a DM
-          // post's thread (manager or person) keeps its own, so files made
-          // for one person never sit where a channel thread works.
-          sharedFolder: post.audience === "channel",
-        },
-        envelope,
-        run,
-        "heartbeat-turn",
-      );
+      await outClientForPersona(persona, app).chat.postMessage({ channel: row.channelId, thread_ts: row.threadTs, text }); // runtime-ui: public promise line (a timer posts it, no user is present)
     },
   };
 
@@ -1490,15 +1576,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
   // claimed in the database, so a leader change mid-pass never re-runs one);
   // mono runs it directly. Ticks wait for an open brain and never boot it.
   let backgroundScheduler: { stop(graceMs?: number): Promise<void> } | undefined;
-  // The heartbeat round reads the agent's own sources through a bridge of its
-  // own: the same servers as the node bridge (bridgeServers), but no
-  // onNeedsAuth, so a source that needs re-authorising posts no card; the
-  // round reports it instead. Reads go out as the agent (backgroundClaims).
-  let backgroundBridge: McpBridge | undefined;
   if (opts.backgroundLearning === true && env.role() !== "node" && brainEnabled()) {
-    backgroundBridge = createMcpBridge({ servers: bridgeServers });
-    backgroundSlack.sources = createSourceReader(backgroundBridge);
-    warnUnservedWatches();
     backgroundScheduler = startBackgroundScheduler(defaultSchedulerDeps(backgroundSlack), queueDispatch ? { elect: leaderElect(getRedis()) } : {});
     console.log(`[slaude] background learning scheduler ${queueDispatch ? "contending for leadership" : "started"}`);
   }
@@ -1563,7 +1641,14 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     mono: !queueDispatch,
     redis: queueDispatch?.turns?.redis ? { client: queueDispatch.turns.redis, prefix: queueDispatch.turns.keys?.prefix ?? "slaude" } : null,
   });
-  const guardrailReplyQuiet = makeReplyQuiet();
+  // The engage last-speaker record is shared by every replica when there is a Redis (mono keeps it in memory).
+  if (queueDispatch?.turns?.redis) {
+    setLastSpeakerRedis(queueDispatch.turns.redis, queueDispatch.turns.keys?.prefix ?? "slaude");
+    // The shadow classifier's budgets, claims and pass memory are per channel across every replica too.
+    setEngageRedis(queueDispatch.turns.redis, queueDispatch.turns.keys?.prefix ?? "slaude");
+    // The classifier's context is the conversation log: shared by every replica too.
+    setConversationLogRedis(queueDispatch.turns.redis, queueDispatch.turns.keys?.prefix ?? "slaude");
+  }
   agent.setStopGuard((sessionId) => {
     if (voiceTurns.active(sessionId)) return null;
     const route = routes.get(sessionId);
@@ -1571,12 +1656,14 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     if (route.spoke) return null;
     if (route.passed) return null;
     if (route.silent) return null;
+    // Implicit engagement: the message was not addressed to the agent, so ending without a reply is an answer.
+    if (route.implicit) return null;
     return MUST_REPLY_INSTRUCTION;
   });
 
   // Brain gate input from the live SlackContext — read per tool call so the
   // current turn's author (not the session creator) drives KB scoping.
-  type BrainGateCtx = Pick<SlackContext, "channel" | "threadTs" | "userId" | "teamId" | "personaId" | "origin" | "turnSenders">;
+  type BrainGateCtx = Pick<SlackContext, "channel" | "threadTs" | "userId" | "teamId" | "personaId" | "origin" | "turnSenders" | "cronJobId">;
   // `lockedUser`: the thread's lock owner when the caller already read it.
   const brainGateFor = async (ctx: BrainGateCtx, known?: { lockedUser: string | null; lockedTeamId?: string | null }): Promise<GateInput> => {
     const soul = trustSoulFor(ctx.personaId);
@@ -1607,7 +1694,25 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       isManager: await managerAt("gateway.brain_gate.role", ctx.personaId, ctx.userId, ctx.teamId),
       agentId: personaAgentId,
       threadKey: `${ctx.channel}:${ctx.threadTs}`,
+      // Shadow (rc.45): measured, never read for a decision. placeFor never throws and is bounded.
+      place: await placeFor({ agentId: personaAgentId, teamId: ctx.teamId || null, channel: ctx.channel, threadTs: ctx.threadTs, personaId: ctx.personaId ?? null, ...(ctx.cronJobId ? { cronJobId: ctx.cronJobId } : {}) }),
     };
+    // Memory places (rc.46): active only in mode `on` for the personas the canary list names.
+    // A manager's own /1on1 also reads that manager's DM place (decision 1).
+    const placesOn = env.memory.placesOn(ctx.personaId ?? "default");
+    if (placesOn) {
+      gate.placesOn = true;
+      if (underLock(gate) && gate.isManager && gate.userId && ctx.teamId) {
+        const dmPlace = await managerDmPlace({
+          agentId: personaAgentId, teamId: ctx.teamId, userId: gate.userId, personaId: ctx.personaId ?? null, place: placeFor,
+          open: async (u) => {
+            const r = await outClientForPersona(ctx.personaId, { teamId: ctx.teamId }).conversations.open({ users: u }); // runtime-ui: finds the DM channel of the person asking, posts nothing
+            return typeof r?.channel?.id === "string" ? r.channel.id : null;
+          },
+        });
+        if (dmPlace) gate.dmPlace = dmPlace;
+      }
+    }
     // Slice F shadow: compare the speaker's verified-only union with the legacy own slice, in the
     // background and counts only. A no-op unless SLAUDE_PERSON_SLICES=shadow; the gate is unchanged.
     // Under union the speaker's verified-only slices ride on the gate (reads only, Rule S: never the lock owner's).
@@ -1632,7 +1737,8 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         const runAsPerson = await runAsPersonFor(gate, runAsUser);
         const scope = await memoryScopeFor(gate, { channel: ctx.channel, runAsUser: runAsUser ?? null, ...(runAsPerson ? { runAsPerson } : {}) });
         // Only an interactive turn counts toward the quiet-moment pass's thread activity.
-        return gate.interactive ? { ...scope, activityAgentId: gate.agentId } : scope;
+        const shadow = { place: gate.place, agentId: gate.agentId };
+        return gate.interactive ? { ...scope, ...shadow, activityAgentId: gate.agentId } : { ...scope, ...shadow };
       },
     }),
   );
@@ -1660,6 +1766,12 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
   agent.setSkillUsageRecorder(async (_sessionId, personaName, skill) =>
     recordSkillUse(await backgroundAgentId(personaName ?? "default"), skill),
   );
+
+  // The managers the brain gate trusts, by the access seam: all of them, or (soulOnly) only those the soul names.
+  const brainManagersOf = async (ctx: Pick<SlackContext, "personaId" | "teamId">, soulOnly: boolean): Promise<string[]> => {
+    const grants = await loadGrants(ctx.personaId);
+    return approversAt({ site: "gateway.brain_managers", persona: ctx.personaId, teamId: ctx.teamId, grants: soulOnly ? grants.filter((g) => g.source === "soul" || g.deny) : grants, roles: ["manager"] });
+  };
 
   // Brain tool deps for a context + surface — shared by the per-session MCP
   // resolver and the REST tool plane so both run identical scoping and gating.
@@ -1691,9 +1803,10 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
           },
           // The persona's managers (roleOf "manager": its soul's manager and
           // backup plus stored manager grants, no deny).
-          managers: async () => {
-            return (await approversAt({ site: "gateway.brain_managers", persona: ctx.personaId, teamId: ctx.teamId, grants: await loadGrants(ctx.personaId), roles: ["manager"] }));
-          },
+          managers: () => brainManagersOf(ctx, false),
+          // A promotion to the persona-wide tier: the manager and backup only (owner decision 4), so a stored
+          // manager grant does not count: the same lookup over the soul's own grants.
+          promoteApprovers: () => brainManagersOf(ctx, true),
           requestApproval: (r) => surface.requestApproval(r),
           // A commitment written here is indexed for the promise scheduler (phase E).
           onWritten: async (pages, scope) =>
@@ -1736,6 +1849,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         speaker: m.userId,
         threadKey: `${m.channel}:${m.threadTs}`,
         channelId: m.channel,
+        ...(g.placesOn ? { placesOn: true } : {}),
       });
       return inner ? `<memory-context>\n${inner}\n</memory-context>\n\n` : "";
     } catch (e) {
@@ -1748,8 +1862,11 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
   // `<proactive-context>` for that reply's turn. Only threaded replies count,
   // so a top-level message (its own root) never gets one. Like the memory
   // block it reads only an already-open brain; any failure means no block.
-  const turnProactiveBlock = async (m: { channel: string; threadTs: string; eventTs: string; personaId?: string; firstTurn: boolean }): Promise<string> => {
-    if (!brainEnabled() || !brainReady()) return "";
+  // `hasReply` is true when the block holds the post's own context (a reply under a proactive post): then
+  // the thread head is skipped, since the post is the context. The first-turn work block does not count.
+  const turnProactiveBlock = async (m: { channel: string; threadTs: string; eventTs: string; personaId?: string; firstTurn: boolean }): Promise<{ text: string; hasReply: boolean }> => {
+    const none = { text: "", hasReply: false };
+    if (!brainEnabled() || !brainReady()) return none;
     try {
       const persona = m.personaId ?? "default";
       const reply = m.threadTs === m.eventTs ? "" : await proactiveReplyBlock({ channel: m.channel, threadTs: m.threadTs, personaId: m.personaId });
@@ -1757,10 +1874,85 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       const workAgent = m.firstTurn && proactiveFor(persona, m.channel).enabled ? await backgroundAgentId(persona) : null;
       const work = workAgent ? await proactiveWorkBlock({ channel: m.channel, agentId: workAgent, ...(channelSessionOn(persona, m.channel) ? { folder: channelWorkspaceDir(workAgent, m.channel) } : {}) }) : "";
       const block = [reply, work].filter(Boolean).join("\n\n");
-      return block ? `${block}\n\n` : "";
+      return { text: block ? `${block}\n\n` : "", hasReply: Boolean(reply) };
     } catch (e) {
       console.warn(`[proactive-context] skipped: ${e instanceof Error ? e.name : typeof e}`);
-      return "";
+      return none;
+    }
+  };
+
+  // This persona's own identities, for reading "[you]" in the thread head, as keys `u:<user id>` and
+  // `b:<bot id>`: the persona's own user (and the delivering app's bot, when that app is the persona's), or
+  // for the default persona the delivering bot and the post-as-user identity. Another persona's or app's
+  // messages are not "you".
+  const ownIdentities = async (args: any, personaId?: string): Promise<Set<string>> => {
+    const named = personaId && personaId !== "default" ? getPersonaRegistry().lookupByName(personaId) : null;
+    const own = await botIdsOf(`${args?.context?.apiAppId ?? ""}:${args?.context?.teamId ?? args?.event?.team ?? ""}`, args?.client ?? t.client);
+    const keys = new Set<string>();
+    if (named) {
+      keys.add(`u:${named.slackUserId}`);
+      if (keys.has(`u:${own.userId}`) && own.botId) keys.add(`b:${own.botId}`);
+    } else {
+      if (own.userId) keys.add(`u:${own.userId}`);
+      if (own.botId) keys.add(`b:${own.botId}`);
+      for (const selfId of await getSelfUserIds()) if (!getPersonaRegistry().lookupByUserId(selfId)) keys.add(`u:${selfId}`);
+    }
+    return keys;
+  };
+
+  // The thread head (rc.28): what a session starting inside an existing thread is shown of it, as a
+  // `<thread-head>` block (or "" for none). One conversations.replies path, plus a users lookup per
+  // distinct author (cached). The whole of it (read, author checks, name lookups) runs against a hard
+  // deadline, on a client that never retries and rejects a rate-limited call instead of sleeping on
+  // Retry-After. Any failure, a 429, a missing thread or the deadline means no block and a turn that runs
+  // without it; a result that arrives late is dropped.
+  const threadHeadBlock = async (m: { args: any; client: any; channel: string; threadTs: string; eventTs: string; teamId: string; personaId?: string }): Promise<string> => {
+    const where = `ch=${m.channel} thread=${m.threadTs}`;
+    const build = async (): Promise<string> => {
+      const persona = m.personaId ?? "default";
+      let token: string | undefined = m.args?.context?.botToken;
+      if (!token && env.slack.mode() === "socket") {
+        try {
+          token = env.slack.botToken();
+        } catch {
+          token = undefined;
+        }
+      }
+      // A client of its own for this read; the receiving app's client is the fallback where no token is known.
+      const reader: any = (token ? lookupClients.forToken(token) : null) ?? m.client;
+      const slice = await fetchThreadSlice(reader, m.channel, m.threadTs, m.eventTs, env.threadHeadMessages(), GATE_REPLY_PAGES, GATE_REPLY_PAGE_SIZE);
+      const own = await ownIdentities(m.args, m.personaId);
+      const grants = await loadGrants(persona);
+      // The ingress's own checks, so reading a person is never wider than hearing them.
+      const isSelf = (x: { user?: string; bot_id?: string }) => (x.user ? own.has(`u:${x.user}`) : false) || (x.bot_id ? own.has(`b:${x.bot_id}`) : false);
+      const filter = makeAuthorFilter({
+        isSelf,
+        // Anyone the ingress would not admit (denied or not granted here) is not read back either.
+        isAdmitted: async (userId) => (await admitAt({ site: "gateway.thread_head.admit", persona, teamId: m.teamId, userId, channelId: m.channel, isDM: false, grants })).ok,
+        isIgnored: (userId) => ignoreGate.shouldDrop(userId, m.channel, m.threadTs),
+        textDenied: async (text) => (await inboundVerdict(persona, m.channel, text))?.action === "deny",
+      });
+      return await buildThreadHead(slice, { isSelf, filter, nameOf: (userId) => resolveUserName(reader, userId) });
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      // Whichever settles first wins; a late result from the other is dropped (and the read cannot reject
+      // unhandled: its own failure is caught below).
+      return await Promise.race([
+        build().catch((e) => {
+          const why = e instanceof Error ? e.message : typeof e;
+          console.warn(why === "thread_not_found" ? `[thread-head] skipped ${where}: Slack has no such thread (root deleted or not visible)` : `[thread-head] skipped ${where}: ${why}`);
+          return "";
+        }),
+        new Promise<string>((resolve) => {
+          timer = setTimeout(() => {
+            console.warn(`[thread-head] skipped ${where}: deadline of ${env.threadHeadDeadlineMs()} ms passed`);
+            resolve("");
+          }, env.threadHeadDeadlineMs());
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   };
 
@@ -1965,7 +2157,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         throw new Error("your Slack user isn't connected to an account yet: send me ` /link` as a message (with a space before it, or after mentioning me), sign in, then connect again");
       }
       agent.noteSessionEvent(a.sessionId, `Connected MCP server \`${a.serverName}\`${a.scope === "global" ? " (agent's shared identity)" : ""}.`);
-      agent.reload(a.sessionId);
+      reloadSession(a.sessionId);
       return;
     }
     // initiator: ensureInitiatorConfigDir seeds + creates the dir (the connect flow
@@ -1974,7 +2166,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     const configDir = scopeConfigDir(a.scope, a.userId, a.personaName);
     writeEntry(configDir, a.serverName, a.serverConfig, tokens);
     agent.noteSessionEvent(a.sessionId, `Connected MCP server \`${a.serverName}\`${a.scope === "global" ? " (agent's shared identity)" : ""}.`);
-    agent.reload(a.sessionId);
+    reloadSession(a.sessionId);
   }
 
   // Build a Surface for the connect channel/thread so the OAuth flow talks to
@@ -1996,16 +2188,77 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
   // link (redact rather than delete — keeps the breadcrumb, kills the URL). The
   // URL is single-use/expired by now; this just avoids a stale clickable secret
   // lingering in the thread. Best-effort; needs the "edit" capability.
-  const redactAuthMessage = async (surface: Surface, ref: string | undefined, serverName: string) => {
-    if (!ref || !surface.capabilities.has("edit") || !surface.edit) return;
+  const redactAuthMessage = async (surface: Surface, ref: string | undefined, serverName: string, app?: AppRef, personaName?: string) => {
+    if (!ref) return;
+    const gone = `:link: Authorize \`${serverName}\`: link removed (flow finished).`;
+    // A link sent by DM is edited in the DM (ref "dm:<channel>:<ts>"); an older parked flow holds a thread ref.
+    if (ref.startsWith("dm:")) {
+      const [, dmChannel, dmTs] = ref.split(":");
+      try {
+        await outClientForPersona(personaName, app).chat.update({ channel: dmChannel, ts: dmTs, text: gone, blocks: [] }); // runtime-ui: private authorize link removed after the flow
+      } catch { /* best-effort */ }
+      return;
+    }
+    if (!surface.capabilities.has("edit") || !surface.edit) return;
     try {
-      await surface.edit({ ref, text: `:link: Authorize \`${serverName}\`: link removed (flow finished).`, runtime: true });
+      await surface.edit({ ref, text: gone, runtime: true });
     } catch { /* best-effort: redaction failure must not mask the connect outcome */ }
   };
 
-  async function connectServer(a: { sessionId: string; channelId: string; threadTs: string; userId: string; serverName: string; serverCfg: any; scope: ConnectScope; personaName?: string; app?: AppRef }) {
+  /**
+   * A connect flow's words to the person who started it, for them alone: the answer is
+   * an ephemeral in the thread (a DM if that fails), and the authorize link, which would
+   * be a credential in anyone's hands, is a DM with an Enter code button. Nothing here is
+   * posted to the thread. With SLAUDE_PRIVATE_NOTICES off both go back to the thread.
+   */
+  const connectNotifier = (a: { sessionId: string; channelId: string; threadTs: string; userId: string; personaName?: string; app?: AppRef }) => {
     const surface = connectSurface(a.channelId, a.threadTs, a.userId, a.app);
-    const post = (text: string) => surface.reply({ text, runtime: true });
+    const publicPost = (text: string) => surface.reply({ text, runtime: true });
+    const client = () => outClientForPersona(a.personaName, a.app);
+    // In the person's own DM there is nothing to hide from anyone: a plain post is already private.
+    const inOwnDm = a.channelId.startsWith("D");
+    const tell = (text: string) =>
+      inOwnDm
+        ? publicPost(text)
+        : privateSender.send(client(), { cls: "info", kind: "oauth", userId: a.userId, channel: a.channelId, thread: a.threadTs, text, publicFallback: async () => void (await publicPost(text)) });
+    /** Sends the link by DM; returns the ref to edit it away later, or false when it reached no one. */
+    const sendLink = async (text: string, blocks: unknown[] | null): Promise<{ ref?: string } | false> => {
+      if (inOwnDm) {
+        try {
+          const r = await client().chat.postMessage({ channel: a.channelId, ...(a.threadTs ? { thread_ts: a.threadTs } : {}), text, ...(blocks ? { blocks } : {}) }); // runtime-ui: authorize link in the person's own DM
+          const dmCh = typeof r?.channel === "string" ? r.channel : a.channelId;
+          return { ref: typeof r?.ts === "string" ? `dm:${dmCh}:${r.ts}` : undefined };
+        } catch (e) {
+          console.error(`[mcp-connect] authorize link post failed: ${(e as Error)?.message ?? String(e)}`);
+          return false;
+        }
+      }
+      let ref: string | undefined;
+      const res = await privateSender.send(client(), {
+        cls: "sensitive",
+        kind: "oauth_link",
+        userId: a.userId,
+        channel: a.channelId,
+        thread: a.threadTs,
+        text,
+        ...(blocks ? { blocks } : {}),
+        onDelivered: (d) => {
+          if (d.path === "dm" && d.channel && d.ts) ref = `dm:${d.channel}:${d.ts}`;
+        },
+        publicFallback: async () => {
+          const r = await publicPost(text);
+          ref = (r as { ref?: string } | undefined)?.ref;
+        },
+      });
+      if (res === "dropped") return false;
+      return { ref };
+    };
+    return { surface, tell, sendLink };
+  };
+
+  async function connectServer(a: { sessionId: string; channelId: string; threadTs: string; userId: string; serverName: string; serverCfg: any; scope: ConnectScope; personaName?: string; app?: AppRef }) {
+    const { surface, tell, sendLink } = connectNotifier(a);
+    const post = async (text: string): Promise<void> => void (await tell(text));
     const serverConfig: OAuthServerConfig = { type: "http", url: a.serverCfg.url, headers: a.serverCfg.headers };
     const redirectUrl = env.oauthRedirectUrl();
 
@@ -2028,10 +2281,18 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       }
       try {
         const prepared = await runPrepare({ serverName: a.serverName, serverConfig, redirectUri: redirectUrl });
-        const { ref } = await post(
+        const teamId = a.app?.teamId ?? (await Sessions.findById(a.sessionId))?.slack_team_id ?? "";
+        const offer = { sessionId: a.sessionId, teamId, channelId: a.channelId, threadTs: a.threadTs, userId: a.userId, apiAppId: a.app?.apiAppId, issuedAt: Date.now() };
+        const sent = await sendLink(
           `:link: Authorize \`${a.serverName}\`:\n${prepared.authorizeUrl}\n\n` +
-            `After you approve, the page will show a code. *Paste the full redirect URL (or just the code) back here in this thread* to finish.`,
+            `After you approve, the page shows a code or a redirect URL. Click *Enter code* and paste it there. It never goes in the thread.`,
+          oauthLinkBlocks(a.serverName, prepared.authorizeUrl, offer),
         );
+        if (!sent) {
+          console.error(`[mcp-connect] could not deliver the authorize link privately server=${a.serverName} user=${a.userId}; flow not started`);
+          return;
+        }
+        const ref = sent.ref;
         await SlackOauthFlows.putFlow(pasteKey(a.channelId, a.threadTs, a.userId), {
           state: prepared.state,
           parts: prepared.parts,
@@ -2054,15 +2315,16 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       const tokens = await runConnect({
         sessionId: a.sessionId, serverName: a.serverName, serverConfig,
         postAuthorizeUrl: async (url) => {
-          const { ref } = await post(`:link: Authorize \`${a.serverName}\`: ${url}\n(opens a browser; the loopback captures the result)`);
-          authMsgRef = ref;
+          const sent = await sendLink(`:link: Authorize \`${a.serverName}\`: ${url}\n(opens a browser; the loopback captures the result)`, null);
+          if (!sent) throw new Error("could not send you the authorize link privately");
+          authMsgRef = sent.ref;
         },
       });
       await persistTokens({ sessionId: a.sessionId, userId: a.userId, serverName: a.serverName, serverConfig, scope: a.scope, personaName: a.personaName }, tokens);
-      await redactAuthMessage(surface, authMsgRef, a.serverName);
+      await redactAuthMessage(surface, authMsgRef, a.serverName, a.app, a.personaName);
       await post(`:white_check_mark: \`${a.serverName}\` connected. Next message will use it.`);
     } catch (e) {
-      await redactAuthMessage(surface, authMsgRef, a.serverName);
+      await redactAuthMessage(surface, authMsgRef, a.serverName, a.app, a.personaName);
       await post(`:x: \`${a.serverName}\` connect failed: ${(e as Error).message}`);
     }
   }
@@ -2077,8 +2339,8 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
    * retrying could not work.
    */
   async function completePaste(pend: SlackOauthFlows.SlackOauthFlow, code: string, state: string | undefined, app: AppRef): Promise<void> {
-    const surface = connectSurface(pend.channelId, pend.threadTs, pend.userId, app);
-    const post = (text: string) => surface.reply({ text, runtime: true });
+    const { surface, tell } = connectNotifier({ ...pend, app });
+    const post = async (text: string): Promise<void> => void (await tell(text));
     if (state && state !== pend.state) {
       await post(":x: OAuth `state` mismatch — paste the URL from the same authorize step, or rerun `/mcp connect`.");
       return;
@@ -2093,10 +2355,10 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         sessionId: claimed.sessionId, userId: claimed.userId, serverName: claimed.serverName,
         serverConfig: claimed.cfg as OAuthServerConfig, scope: claimed.scope, personaName: claimed.personaName,
       }, tokens);
-      await redactAuthMessage(surface, claimed.authMsgRef, claimed.serverName);
+      await redactAuthMessage(surface, claimed.authMsgRef, claimed.serverName, app, claimed.personaName);
       await post(`:white_check_mark: \`${claimed.serverName}\` connected. Next message will use it.`);
     } catch (e) {
-      await redactAuthMessage(surface, claimed.authMsgRef, claimed.serverName);
+      await redactAuthMessage(surface, claimed.authMsgRef, claimed.serverName, app, claimed.personaName);
       await post(`:x: \`${claimed.serverName}\` connect failed: ${(e as Error).message}`);
     }
   }
@@ -2137,7 +2399,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     const personaName = personaKey(ctx.personaId);
     void connectServer({ sessionId, channelId: ctx.channel, threadTs, userId, serverName, serverCfg: cfg, scope, personaName, app: appOf(ctx) })
       .catch(() => { /* connectServer posts its own failure out-of-band */ });
-    return `Started authorizing \`${serverName}\` — I've posted the authorization link in this thread. Open it to approve; I'll confirm here once it's connected. You won't need to paste anything back.`;
+    return `Started authorizing \`${serverName}\`. I've sent you the authorization link by DM (it is not posted in the thread). Open it to approve; you'll get a private note here once it's connected.`;
   }
 
   // Agent-facing 1on1 toggle — driven by the set_one_on_one surface tool.
@@ -2152,7 +2414,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       if (prevTarget && !(await sameAt({ site: "gateway.one_on_one_agent_lock.prev_target_same", persona: ctx.personaId, teamId: ctx.teamId, userId, otherUserId: prevTarget.user_id, otherTeamId: prevTarget.team_id }))) await endRemoteForThread(ctx.channel, threadTs, { sessionId, userMachineOnly: true });
       await OneOnOne.lock({ channelId: ctx.channel, threadTs, lockedUser: userId, createdBy: userId, teamId: ctx.teamId || null });
       auditOneOnOne("one_on_one.locked", { userId, sessionId, channelId: ctx.channel, threadTs, persona: ctx.personaId, lockedUser: userId, via: "agent_tool" });
-      agent.reload(sessionId);
+      reloadSession(sessionId);
       return `Locked this thread to a 1on1 with <@${userId}> — only they and the manager are heard here now.`;
     }
     if (action === "open") {
@@ -2163,7 +2425,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       }
       await endRemoteForThread(ctx.channel, threadTs, { sessionId, userMachineOnly: true }); // open mode forbids remote
       await OneOnOne.setOpen(ctx.channel, threadTs, scope ?? "");
-      agent.reload(sessionId);
+      reloadSession(sessionId);
       const scopeNote = scope ? ` Scope: ${scope}` : "";
       return `Opened this 1on1 to all participants.${scopeNote} Use set_one_on_one(action="lock") to restrict again.`;
     }
@@ -2171,7 +2433,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     await endRemoteForThread(ctx.channel, threadTs, { sessionId, userMachineOnly: true });
     await OneOnOne.unlock(ctx.channel, threadTs);
     auditOneOnOne("one_on_one.unlocked", { userId, sessionId, channelId: ctx.channel, threadTs, persona: ctx.personaId, via: "agent_tool" });
-    agent.reload(sessionId);
+    reloadSession(sessionId);
     return "Released 1on1 — the thread is open again.";
   }
 
@@ -2212,7 +2474,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     });
     const canEphemeral = surface.capabilities.has("ephemeral") && !!surface.sayEphemeral;
     const reply = async (text: string) => {
-      await outClientForPersona(i.personaId, i.app).chat.postMessage({ channel: channelId, thread_ts: threadTs, text, mrkdwn: true }); // runtime-ui: gateway notice, card or command reply
+      await outClientForPersona(i.personaId, i.app).chat.postMessage({ channel: channelId, thread_ts: threadTs, text, mrkdwn: true }); // runtime-ui: public /remote and /env state (the thread must know where tools run)
     };
     const isManager = await managerAt("gateway.remote_ctx.role", i.personaId, userId, teamId);
     // The conversation's tenant, as dispatch reads it (the session's own column; sqlite has none).
@@ -2248,10 +2510,10 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
             },
           }
         : {}),
-      reload: () => { agent.reload(sessionId); },
+      reload: () => { reloadSession(sessionId); },
       reloadThread: async (ch, ts) => {
         const other = await Sessions.findAnyByThread({ team_id: teamId, channel_id: ch, thread_ts: ts }).catch(() => null);
-        if (other) agent.reload(other.id);
+        if (other) reloadSession(other.id);
       },
     };
   }
@@ -2273,7 +2535,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     const decoded = await decodeEnvOffer((action as { value?: string }).value, (body as any).user?.id);
     if (!decoded.ok) {
       if (decoded.reason === "expired") {
-        await respond({ response_type: "ephemeral", replace_original: true, text: "That button expired. Send `/env` again." }).catch(() => {}); // runtime-ui: gateway notice, card or command reply
+        await respond({ response_type: "ephemeral", replace_original: true, text: "That button expired. Send `/env` again." }).catch(() => {}); // runtime-ui: private ephemeral answer to a click
       }
       return;
     }
@@ -2290,7 +2552,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     const decoded = await decodeEnvOffer((action as { value?: string }).value, (body as any).user?.id);
     if (!decoded.ok) {
       if (decoded.reason === "expired") {
-        await respond({ response_type: "ephemeral", replace_original: true, text: "That button expired. Send `/env` again." }).catch(() => {}); // runtime-ui: gateway notice, card or command reply
+        await respond({ response_type: "ephemeral", replace_original: true, text: "That button expired. Send `/env` again." }).catch(() => {}); // runtime-ui: private ephemeral answer to a click
       }
       return;
     }
@@ -2298,7 +2560,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     const client = botClientFor(clickApp);
     const triggerId = (body as any).trigger_id;
     if (!client.views || !triggerId) return;
-    await client.views.open({ trigger_id: triggerId, view: envAddModal({ ...decoded.offer, issuedAt: Date.now() }) }); // runtime-ui: gateway notice, card or command reply
+    await client.views.open({ trigger_id: triggerId, view: envAddModal({ ...decoded.offer, issuedAt: Date.now() }) }); // runtime-ui: private modal
   });
 
   // Kind picked in the Add modal: redraw the modal with that kind's fields.
@@ -2313,7 +2575,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     const clickApp: AppRef = { apiAppId: (body as any).api_app_id, teamId: (body as any).team?.id ?? (body as any).user?.team_id };
     const client = botClientFor(clickApp);
     if (!client.views?.update) return;
-    await client.views.update({ view_id: view.id, hash: view.hash, view: envAddModal({ ...decoded.offer, kindName }) }).catch(() => {}); // runtime-ui: gateway notice, card or command reply
+    await client.views.update({ view_id: view.id, hash: view.hash, view: envAddModal({ ...decoded.offer, kindName }) }).catch(() => {}); // runtime-ui: private modal
   });
 
   t.view?.(ENV_ADD_VIEW, async ({ ack, view, body }) => {
@@ -2342,7 +2604,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     const decoded = await decodeRemoteOffer((action as { value?: string }).value, (body as any).user?.id);
     if (!decoded.ok) {
       if (decoded.reason === "expired") {
-        await respond({ response_type: "ephemeral", replace_original: true, text: "That Connect button expired. Send `/remote` again for a new one." }).catch(() => {}); // runtime-ui: gateway notice, card or command reply
+        await respond({ response_type: "ephemeral", replace_original: true, text: "That Connect button expired. Send `/remote` again for a new one." }).catch(() => {}); // runtime-ui: private ephemeral answer to a click
       }
       return;
     }
@@ -2354,7 +2616,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     const existing = await Remote.findTarget(decoded.offer.channelId, decoded.offer.threadTs);
     const initialDir = existing?.user_id === decoded.offer.userId ? existing.dir : undefined;
     // Restamp: the modal's own clock starts when it opens.
-    await client.views.open({ trigger_id: triggerId, view: remoteConnectModal({ ...decoded.offer, issuedAt: Date.now() }, initialDir) }); // runtime-ui: gateway notice, card or command reply
+    await client.views.open({ trigger_id: triggerId, view: remoteConnectModal({ ...decoded.offer, issuedAt: Date.now() }, initialDir) }); // runtime-ui: private modal
   });
 
   // Connect modal submitted: the same path as `/remote <addr> <dir>`, minus the
@@ -2375,6 +2637,61 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     }
     const { addr, dir } = readRemoteConnectValues(view);
     await handleRemoteCommand({ kind: "remote", action: "on", addr, dir }, ctx);
+  });
+
+  // Paste-back OAuth: the Enter code button on the private link message opens a modal, and
+  // what is typed there never reaches the thread. Both carry the /remote offer: bound to the
+  // clicking user and a max age. The parked flow is looked up from the verified clicker, never
+  // from anything the modal's metadata says about who the flow belongs to.
+  t.action(new RegExp(`^${OAUTH_PASTE_ACTION}$`), async ({ ack, action, body, respond }) => {
+    await ack();
+    const clicker = (body as any).user?.id;
+    const decoded = await decodeRemoteOffer((action as { value?: string }).value, clicker);
+    if (!decoded.ok) {
+      if (decoded.reason === "expired") {
+        await respond({ response_type: "ephemeral", replace_original: false, text: "That button expired. Run `/mcp connect` again." }).catch(() => {}); // runtime-ui: private ephemeral answer to a click
+      }
+      return;
+    }
+    const { offer } = decoded;
+    const pend = await SlackOauthFlows.peekFlow(pasteKey(offer.channelId, offer.threadTs, clicker));
+    if (!pend) {
+      await respond({ response_type: "ephemeral", replace_original: false, text: "No connect is waiting for a code. Run `/mcp connect` again." }).catch(() => {}); // runtime-ui: private ephemeral answer to a click
+      return;
+    }
+    const clickApp: AppRef = { apiAppId: (body as any).api_app_id ?? offer.apiAppId, teamId: (body as any).team?.id ?? (body as any).user?.team_id ?? offer.teamId };
+    const client = botClientFor(clickApp);
+    const triggerId = (body as any).trigger_id;
+    if (!client.views || !triggerId) return;
+    await client.views.open({ trigger_id: triggerId, view: oauthPasteModal(pend.serverName, { ...offer, issuedAt: Date.now() }) }); // runtime-ui: private modal
+  });
+
+  t.view?.(OAUTH_PASTE_VIEW, async ({ ack, view, body }) => {
+    await ack();
+    const clicker = (body as any).user?.id;
+    const decoded = await decodeRemoteOffer(view.private_metadata, clicker);
+    if (!("offer" in decoded)) return; // not ours to answer
+    const { offer } = decoded;
+    const app: AppRef = { apiAppId: (body as any).api_app_id ?? offer.apiAppId, teamId: offer.teamId };
+    // The transport has no way to show a field error, and the token exchange cannot fit
+    // the acknowledgement window, so every outcome is a private notice.
+    const tell = (text: string) =>
+      privateSender.send(botClientFor(app), { cls: "info", kind: "oauth", userId: clicker, channel: offer.channelId, thread: offer.threadTs, text });
+    if (!decoded.ok) {
+      await tell("That form expired. Run `/mcp connect` again.");
+      return;
+    }
+    const pend = await SlackOauthFlows.peekFlow(pasteKey(offer.channelId, offer.threadTs, clicker));
+    if (!pend) {
+      await tell(":hourglass: That authorization has expired. Run `/mcp connect` again.");
+      return;
+    }
+    const parsed = parseOAuthCallback(readOAuthPasteValue(view));
+    if (!parsed.code) {
+      await tell(":warning: That did not look like a redirect URL or a code. Click *Enter code* on the link message and try again.");
+      return;
+    }
+    await completePaste(pend, parsed.code, parsed.state, app);
   });
 
   t.action(/^slaude_mcp:connect:.+$/, async ({ ack, action, body }) => {
@@ -2407,8 +2724,8 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     const clickApp: AppRef = { apiAppId: (body as any).api_app_id, teamId: (body as any).team?.id ?? (body as any).user?.team_id };
     const cfg = httpExternalServers(ctx.personaName)[ctx.serverName];
     if (!cfg) {
-      await connectSurface(ctx.channelId, ctx.threadTs, ctx.userId, clickApp)
-        .reply({ text: `:warning: \`${ctx.serverName}\` is not available for this agent any more, so it can't be connected. Run \`/mcp\` for the current list.`, runtime: true })
+      await connectNotifier({ sessionId: gate.sessionId, channelId: ctx.channelId, threadTs: ctx.threadTs, userId: clicker, personaName: ctx.personaName, app: clickApp })
+        .tell(`:warning: \`${ctx.serverName}\` is not available for this agent any more, so it can't be connected. Run \`/mcp\` for the current list.`)
         .catch(() => {});
       return;
     }
@@ -2483,7 +2800,8 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
           // having spoken, and without the working reaction.
           route.passed = true;
           const react = (e.input as any)?.react;
-          if (typeof react === "string" && react) route.passReact = react.replace(/^:|:$/g, "");
+          // An implicit turn adds no reaction (the surface drops it), so there is none to keep.
+          if (typeof react === "string" && react && !route.implicit) route.passReact = react.replace(/^:|:$/g, "");
         } else if (effect === "spoke") {
           route.spoke = true;
           void reactions.set(e.sessionId, route.ctx.channel, route.ctx.inboundTs, REACT_WORKING);
@@ -2590,6 +2908,9 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         // check that follows a user turn is not one).
         const engagedBefore = route.engagedBefore;
         if (!e.autoEvolve) route.engagedBefore = undefined;
+        // An implicit turn ends with the turn: a later explicit or panel turn on this route is guarded again.
+        const implicitTurn = route.implicit === true;
+        if (!e.autoEvolve) route.implicit = undefined;
         const settled = e.autoEvolve ? null : settleTurn(route);
         void (async () => {
           // Voice-origin turn: the thread stays quiet (no ✅, no task-block
@@ -2631,7 +2952,9 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
           route.tasksMap = undefined;
           // A mention that engaged the thread and ended in a pass (nothing
           // user-visible) gives the engagement back: the thread stays as it was.
-          if (route.passed && !route.spoke && engagedBefore === false) {
+          // An implicit turn that ends without speaking is a pass too, whether or not the pass tool was called.
+          const quiet = !route.spoke && (route.passed || implicitTurn);
+          if (quiet && engagedBefore === false) {
             console.log(`[pass] disengage ch=${route.ctx.channel} ts=${route.ctx.threadTs}`);
             await persistEngaged(route.ctx.teamId, route.ctx.channel, route.ctx.threadTs, false, route.ctx.personaId ?? "default")
               .catch((err) => console.error(`[pass] disengage failed ch=${route.ctx.channel} ts=${route.ctx.threadTs}:`, err?.message ?? err));
@@ -2639,7 +2962,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
           // No fallback notice: setStopGuard above forces a reply via the SDK
           // Stop hook. If the agent still stops without spoke, manager logs
           // to stderr — surfacing a Slack message here would be redundant.
-          if (route.passed && !route.spoke) {
+          if (quiet) {
             // A pass posts nothing: no ✅. The received 👀 goes too, unless the
             // pass reacted with that same emoji (Slack holds one per name).
             await reactions.clear(e.sessionId, route.passReact);
@@ -2653,6 +2976,10 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         break;
       }
       case "error": {
+        const implicitTurn = route.implicit === true;
+        const engagedBeforeErr = route.engagedBefore;
+        route.implicit = undefined;
+        route.engagedBefore = undefined;
         const settled = settleTurn(route);
         // The raw error (provider/CLI text, stack fragments) stays in the server
         // log; Slack only ever gets the fixed text for the failure code (D1.6).
@@ -2666,6 +2993,22 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         if (settled.recordingNext) route.suppress = true;
         // Voice-origin turn: no failure text or ❌ in the thread (the call voices it).
         if (voiceTurns.active(e.sessionId)) break;
+        // An implicit turn that failed before it spoke stays quiet: nobody asked this thread anything. Log it,
+        // leave nothing behind, and give the engagement back.
+        if (implicitTurn && !route.spoke) {
+          console.error(`[engage] implicit turn failed quietly session=${e.sessionId} ch=${route.ctx.channel} code=${e.code ?? "UNKNOWN"}`);
+          void (async () => {
+            if (engagedBeforeErr === false) {
+              await persistEngaged(route.ctx.teamId, route.ctx.channel, route.ctx.threadTs, false, route.ctx.personaId ?? "default")
+                .catch((err) => console.error(`[pass] disengage failed ch=${route.ctx.channel} ts=${route.ctx.threadTs}:`, err?.message ?? err));
+            }
+            await reactions.clear(e.sessionId);
+            reactions.forget(e.sessionId);
+            presence.exit(e.sessionId);
+            await status.clear(e.sessionId);
+          })();
+          break;
+        }
         void (async () => {
           // One message per failed turn. With a job id (queue mode) the key is the
           // job, so a client retry or a queue attempt that surfaces the same failure
@@ -2674,11 +3017,13 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
           // once. The guard is an in-process Set: it does NOT span replicas.
           if (!e.quiet && firstFailurePost(e.jobId ? `${e.sessionId}:job:${e.jobId}` : `${e.sessionId}:ts:${route.ctx.inboundTs}`)) {
             try {
-              await botClientFor(appOf(route.ctx)).chat.postMessage({ // runtime-ui: gateway notice, card or command reply
+              // The person whose turn failed, else the agent's manager, never the channel. The error reaction below is the floor.
+              await notifyTurnFailure(botClientFor(appOf(route.ctx)), {
+                ...(route.ctx.userId ? { userId: route.ctx.userId } : {}),
+                ...(soulDataFor(route.ctx.personaId).manager.userId ? { managerId: soulDataFor(route.ctx.personaId).manager.userId } : {}),
                 channel: route.ctx.channel,
-                thread_ts: route.ctx.threadTs,
+                ...(route.ctx.threadTs ? { thread: route.ctx.threadTs } : {}),
                 text: failureText(e.code),
-                mrkdwn: true,
               });
             } catch {}
           }
@@ -2722,7 +3067,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     return { ready: prev, release };
   };
 
-  async function handleMessage(args: any, dispatch?: { suppress?: boolean; personaId?: string; engagedBefore?: boolean; channelSession?: boolean }) {
+  async function handleMessage(args: any, dispatch?: HandleDispatch) {
     const slot = { release: () => {} };
     try {
       return await handleMessageInOrder(args, dispatch, slot);
@@ -2733,10 +3078,12 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
 
   async function handleMessageInOrder(
     args: any,
-    dispatch: { suppress?: boolean; personaId?: string; engagedBefore?: boolean; channelSession?: boolean } | undefined,
+    dispatch: HandleDispatch | undefined,
     slot: { release: () => void },
   ) {
     const suppress = dispatch?.suppress === true;
+    // A recording is never an implicit turn: nothing runs.
+    const implicit = dispatch?.implicit === true && !suppress;
     const { event, client, context } = args;
     const teamId: string | undefined = context.teamId ?? event.team;
     // The app this event arrived through (HTTP mode): everything this turn
@@ -2759,6 +3106,32 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     // the ignore checks exactly where it has always been. The id check is
     // repeated here only to narrow teamId/userId for the code below.
     if (!teamId || !userId) return;
+    /**
+     * Tell a person, privately, why the agent will not answer them (a thread locked to
+     * someone else, an ignore). Only when they spoke to the agent: a mention, or a DM.
+     * Chatter between other people in the thread is not answered and not remarked on.
+     * At most one per person, thread and kind in a quiet window. Never posted to the thread.
+     */
+    const rejectionNotice = async (kind: "one_on_one" | "ignored", noticeText: string): Promise<void> => {
+      try {
+        if (dispatch?.channelSession && suppress) return; // a recording was addressed to no one
+        const selfIds = (await getSelfBots(args)).userIds;
+        const mentioned = [...(event.text ?? "").toString().matchAll(/<@([A-Z0-9]+)>/g)].some((m) => selfIds.has(m[1]!) || !!getPersonaRegistry().lookupByUserId(m[1]!));
+        if (!(mentioned || event.type === "app_mention" || channelType === "im")) return;
+        const noticeThread: string | undefined = event.thread_ts || undefined;
+        await privateSender.send(outClientForPersona(dispatch?.personaId, app), {
+          cls: "info",
+          kind,
+          userId,
+          channel: channelId,
+          ...(noticeThread ? { thread: noticeThread } : {}),
+          text: noticeText,
+          limitKey: `${dispatch?.personaId || "default"}:${channelId}:${noticeThread ?? "root"}:${userId}:${kind}`,
+        });
+      } catch (err: unknown) {
+        console.error(`[slack-rx] rejection notice failed ch=${channelId} user=${userId}: ${(err as Error)?.message ?? String(err)}`);
+      }
+    };
     {
       let guardrailVerdict: InboundVerdict | null = null;
       const drop = await preTurnDropReason(args, {
@@ -2796,15 +3169,19 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         if (drop.reason === "owner_guardrail" && drop.reply && !(dispatch?.channelSession && suppress)) {
           const thread = event.thread_ts || eventTs;
           // One reply per person per thread per quiet window; later denies are silent (and audited above).
-          if (guardrailReplyQuiet(`${dispatch?.personaId || "default"}:${channelId}:${thread}:${userId}`)) {
-            const out = outClientForPersona(dispatch?.personaId, app);
-            try {
-              await out.chat.postEphemeral({ channel: channelId, user: userId, thread_ts: thread, text: drop.reply }); // runtime-ui: gateway notice, card or command reply
-            } catch {
-              await out.chat.postMessage({ channel: channelId, thread_ts: thread, text: drop.reply }).catch((err: unknown) => // runtime-ui: gateway notice, card or command reply
-                console.error(`[slack-rx] guardrail reply failed ch=${channelId}: ${(err as Error)?.message ?? String(err)}`));
-            }
-          }
+          // Private to the sender: an ephemeral, then a DM, never the thread.
+          await privateSender.send(outClientForPersona(dispatch?.personaId, app), {
+            cls: "info",
+            kind: "guardrail",
+            userId,
+            channel: channelId,
+            thread,
+            text: drop.reply,
+            limitKey: `${dispatch?.personaId || "default"}:${channelId}:${thread}:${userId}:guardrail`,
+          }).catch((err: unknown) => console.error(`[slack-rx] guardrail reply failed ch=${channelId}: ${(err as Error)?.message ?? String(err)}`));
+        }
+        if (drop.reason === "ignored") {
+          await rejectionNotice("ignored", "I am set to ignore you here, so I did not respond to your message. Ask a manager if that is a mistake.");
         }
         return;
       }
@@ -2827,6 +3204,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         if (lock.open_scope === null && !isLockOwner && !isMgr) {
           console.log(`[slack-rx] drop ch=${channelId} user=${userId} thread=${threadTs} — 1on1 locked to ${lock.locked_user}`);
           metric.slackDropsTotal.inc({ reason: "one_on_one" });
+          await rejectionNotice("one_on_one", `This thread is locked 1on1 to <@${lock.locked_user}> (and the manager), so I did not respond to your message.`);
           return;
         }
         // A personal environment runs tools on the owner's machine: only the owner
@@ -2848,6 +3226,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
           if (!allowed) {
             console.log(`[slack-rx] drop ch=${channelId} user=${userId} thread=${threadTs} — remote mode, 1on1 locked to ${lock.locked_user}`);
             metric.slackDropsTotal.inc({ reason: "one_on_one" });
+            await rejectionNotice("one_on_one", `This thread is locked 1on1 to <@${lock.locked_user}> and is running on their machine, so I did not respond to your message.`);
             return;
           }
         }
@@ -2872,42 +3251,63 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     const parsed = recordingOnly ? null : parseSlashCommand(stripped);
     // `/new` is a command only at a channel session's root. Anywhere else it is
     // text: it reaches the model, or a skill named `new`, as it did before.
-    const slash = parsed?.kind === "new" && !dispatch?.channelSession ? null : parsed;
+    // `/box` is a command only where boxes are switched on and turns go to nodes.
+    const boxCommandsOn = env.box.enabled() && !!queueDispatch;
+    const slash = (parsed?.kind === "new" && !dispatch?.channelSession) || (parsed?.kind === "box" && !boxCommandsOn) ? null : parsed;
     // A command at a channel session's root is answered at root, like its turns.
     const slashThread = dispatch?.channelSession ? {} : { thread_ts: threadTs };
-    const reply = async (txt: string) => {
-      await outClientForPersona(dispatch?.personaId, app).chat.postMessage({ // runtime-ui: gateway notice, card or command reply
+    /**
+     * The one public gateway line a command may post: a state change other people
+     * must know about (`/mode`, `/ignore`, cron edits and the like). Everything else
+     * a command says is for the sender alone and goes through `reply`.
+     */
+    const announce = async (txt: string, blocks?: unknown[]) => {
+      await outClientForPersona(dispatch?.personaId, app).chat.postMessage({ // runtime-ui: public state change line (announce)
         channel: channelId,
         ...slashThread,
         text: txt,
+        ...(blocks ? { blocks } : {}),
         mrkdwn: true,
       });
     };
     /**
-     * A refusal for the person who sent the command, shown to them alone: an
-     * ephemeral post to the sender at the channel session's root (no thread_ts).
-     * Anywhere else it is `reply`, unchanged. It never turns public: if the
-     * ephemeral cannot be posted (not in the channel, a missing scope, a
-     * transport without it) the error is logged and counted, and the sender's
-     * message gets the error reaction instead. Not rate limited: a retry shows again.
+     * A command's answer, for the sender alone: an ephemeral (at the channel
+     * session's root when that is where the command was sent), then a DM, never the
+     * channel. Not rate limited: a retry shows again. When neither works the error
+     * is logged and counted and the sender's message gets the error reaction, as the
+     * root refusals always did. With SLAUDE_PRIVATE_NOTICES off it is `announce`.
      */
-    const replyPrivately = async (txt: string) => {
-      if (!dispatch?.channelSession) return reply(txt);
+    const reply = async (txt: string, o?: { cls?: PrivateClass; blocks?: unknown[] }) => {
+      // A DM is already private to the sender, and Slack's ephemeral support in a DM is unreliable.
+      if (channelType === "im") return announce(txt, o?.blocks);
       let out: ReturnType<typeof outClientForPersona> | undefined;
       try {
         out = outClientForPersona(dispatch?.personaId, app);
-        if (typeof out.chat.postEphemeral !== "function") throw new Error("postEphemeral unavailable");
-        await out.chat.postEphemeral({ channel: channelId, user: userId, text: txt }); // runtime-ui: gateway notice, card or command reply
+        const res = await privateSender.send(out, {
+          cls: o?.cls ?? "info",
+          kind: "command",
+          userId,
+          channel: channelId,
+          // Only a message that is itself in a thread gets a thread ephemeral: Slack may not show one in a thread with no replies yet.
+          ...(event.thread_ts && slashThread.thread_ts ? { thread: slashThread.thread_ts } : {}),
+          text: txt,
+          ...(o?.blocks ? { blocks: o.blocks } : {}),
+          publicFallback: () => announce(txt, o?.blocks),
+        });
+        if (res !== "dropped") return;
+        metric.ephemeralReplyFailuresTotal.inc();
       } catch (err: unknown) {
         metric.ephemeralReplyFailuresTotal.inc();
         console.error(`[slack-rx] private reply failed ch=${channelId} user=${userId}: ${(err as any)?.data?.error ?? (err as Error)?.message ?? String(err)}`);
-        try {
-          await (out ?? client).reactions.add({ channel: channelId, timestamp: eventTs, name: REACT_ERROR });
-        } catch (e2: unknown) {
-          if ((e2 as any)?.data?.error !== "already_reacted") console.error(`[slack-rx] error reaction failed ch=${channelId} ts=${eventTs}: ${(e2 as Error)?.message ?? String(e2)}`);
-        }
+      }
+      try {
+        await (out ?? client).reactions.add({ channel: channelId, timestamp: eventTs, name: REACT_ERROR });
+      } catch (e2: unknown) {
+        if ((e2 as any)?.data?.error !== "already_reacted") console.error(`[slack-rx] error reaction failed ch=${channelId} ts=${eventTs}: ${(e2 as Error)?.message ?? String(e2)}`);
       }
     };
+    /** Kept for the root refusals that named themselves private: the same as `reply` now. */
+    const replyPrivately = reply;
     // These answer before the session is looked up, so a refused command does
     // not create one.
     if (slash && dispatch?.channelSession) {
@@ -2942,12 +3342,12 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       // there must not boot on the archived session and spend a call with no route.
       agent.dropQueuedInputs(current.id);
       agent.abort(current.id);
-      agent.reload(current.id);
+      reloadSession(current.id);
       await reactions.clear(current.id);
       presence.exit(current.id);
       await status.clear(current.id);
       routes.delete(current.id);
-      await reply("Started this channel's session over. The old one stays in the console.");
+      await announce("Started this channel's session over. The old one stays in the console.");
       return;
     }
 
@@ -2977,18 +3377,25 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     // scope; global has no lock, so the key, not the lock, is what binds.)
     {
       const pend = await SlackOauthFlows.peekFlow(pasteKey(channelId, threadTs, userId));
+      const parsed = parseOAuthCallback(stripped);
       if (pend) {
-        const parsed = parseOAuthCallback(stripped);
         if (parsed.code) {
           await completePaste(pend, parsed.code, parsed.state, app);
+          // The code is already in the thread (and cannot be removed from it): say how to keep it out next time.
+          await reply("Next time click *Enter code* on the private link message, so the code stays out of the thread.");
           return;
         }
+      } else if (parsed.code && parsed.state && !/\s/.test(stripped)) {
+        // A redirect URL with nothing parked for this person (expired, or another thread): it must
+        // not reach the model, where the code would sit in the transcript and the memory.
+        await reply(":hourglass: That authorization has expired, so I did not use that link. Run `/mcp connect` again.");
+        return;
       }
     }
 
     if (slash) {
       if (slash.kind === "help") {
-        await reply(helpText({ channelSessionRoot: !!dispatch?.channelSession }));
+        await reply(helpText({ channelSessionRoot: !!dispatch?.channelSession, boxes: boxCommandsOn }));
         return;
       }
       if (slash.kind === "heartbeat-status") {
@@ -3030,7 +3437,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       if (slash.kind === "mode") {
         await agent.setPermissionMode(session.id, slash.mode);
         agent.noteSessionEvent(session.id, `Permission mode changed to \`${humanModeName(slash.mode)}\`.`);
-        await reply(`mode → \`${humanModeName(slash.mode)}\``);
+        await announce(`mode → \`${humanModeName(slash.mode)}\``);
         return;
       }
       if (slash.kind === "abort") {
@@ -3041,7 +3448,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
           await queueDispatch.abort(session.id).catch((e) => console.error("[slaude] abort publish failed:", e));
         }
         agent.abort(session.id);
-        await reply("aborted");
+        await announce("aborted");
         return;
       }
       if (slash.kind === "ingest") {
@@ -3068,7 +3475,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
           if (prevTarget && !(await sameAt({ site: "gateway.one_on_one_slash.prev_target_same", persona: dispatch?.personaId, teamId, userId, otherUserId: prevTarget.user_id, otherTeamId: prevTarget.team_id }))) await endRemoteForThread(channelId, threadTs, { sessionId: session.id, userMachineOnly: true });
           await OneOnOne.lock({ channelId, threadTs, lockedUser: userId, createdBy: userId, teamId });
           auditOneOnOne("one_on_one.locked", { userId, sessionId: session.id, channelId, threadTs, persona: dispatch?.personaId, lockedUser: userId, via: "slash" });
-          agent.reload(session.id);
+          reloadSession(session.id);
           await reply(`:lock: *1on1 mode* — only <@${userId}> and the manager will be heard in this thread. \`/1on1 off\` to release. Ask me to open it to guests when needed.`);
           // Onboarding unlocks this person's own integrations; it never gates
           // the 1:1, which is already open above. So a failure here is logged
@@ -3104,7 +3511,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
             return;
           }
           if (!(await sameAt({ site: "gateway.one_on_one_relock.lock_owner", persona: dispatch?.personaId, teamId, userId, otherUserId: existing.locked_user, otherTeamId: existing.team_id })) && !(await managerAt("gateway.one_on_one_relock.role", dispatch?.personaId, userId, teamId))) {
-            await reply(`:lock: only the session owner (<@${existing.locked_user}>) can lock it.`);
+            await reply(`:lock: only the session owner (<@${existing.locked_user}>) can lock it.`, { cls: "failure" });
             return;
           }
           if (existing.open_scope === null) {
@@ -3113,7 +3520,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
           }
           await OneOnOne.setLocked(channelId, threadTs);
           auditOneOnOne("one_on_one.locked", { userId, sessionId: session.id, channelId, threadTs, persona: dispatch?.personaId, lockedUser: existing.locked_user, via: "slash", mode: "relock" });
-          agent.reload(session.id);
+          reloadSession(session.id);
           await reply(`:lock: *1on1 re-locked* — only <@${existing.locked_user}> and the manager are heard again.`);
           return;
         }
@@ -3125,14 +3532,14 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         const r = await endRemoteForThread(channelId, threadTs, { sessionId: session.id, userMachineOnly: true });
         await OneOnOne.unlock(channelId, threadTs);
         auditOneOnOne("one_on_one.unlocked", { userId, sessionId: session.id, channelId, threadTs, persona: dispatch?.personaId, lockedUser: existing.locked_user, via: "slash" });
-        agent.reload(session.id);
+        reloadSession(session.id);
         await reply(":unlock: 1on1 released — the thread is open again." + (r.ended ? " Remote mode ended." : ""));
         return;
       }
       if (slash.kind === "mention-only") {
         if (slash.action === "on") {
           await MentionOnly.set({ channelId, threadTs, createdBy: userId, teamId });
-          await reply(":speech_balloon: *mention-only* — I'll reply in this thread only when @-mentioned. `/mention-only off` to restore.");
+          await announce(":speech_balloon: *mention-only* — I'll reply in this thread only when @-mentioned. `/mention-only off` to restore.");
           return;
         }
         if (!await MentionOnly.find(channelId, threadTs)) {
@@ -3140,7 +3547,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
           return;
         }
         await MentionOnly.clear(channelId, threadTs);
-        await reply(":speech_balloon: mention-only off — I'll follow the thread normally again.");
+        await announce(":speech_balloon: mention-only off — I'll follow the thread normally again.");
         return;
       }
       if (slash.kind === "soul" || slash.kind === "soul-list" || slash.kind === "soul-clear") {
@@ -3165,11 +3572,8 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
             });
             agent.noteSessionEvent(session.id, `Soul ACL override: ${slash.action} \`${res.value}\` to \`${res.field}\` (shadows SOUL.md).`);
           }
-          await reply(
-            res.ok
-              ? `:white_check_mark: soul override: \`${res.field}\` ${slash.action} \`${res.value}\` — effective immediately, all sessions.`
-              : `:warning: ${res.reason}`,
-          );
+          if (res.ok) await announce(`:white_check_mark: soul override: \`${res.field}\` ${slash.action} \`${res.value}\` — effective immediately, all sessions.`);
+          else await reply(`:warning: ${res.reason}`, { cls: "failure" });
           return;
         }
         if (slash.kind === "soul-clear") {
@@ -3180,7 +3584,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
             field: slash.field === "all" ? "all" : FIELD_ALIASES[slash.field], via: "slash",
           });
           agent.noteSessionEvent(session.id, `Soul ACL overrides cleared (\`${slash.field}\`) — reverted to SOUL.md.`);
-          await reply(`:leftwards_arrow_with_hook: soul overrides cleared (\`${slash.field}\`) — reverted to SOUL.md.`);
+          await announce(`:leftwards_arrow_with_hook: soul overrides cleared (\`${slash.field}\`) — reverted to SOUL.md.`);
           return;
         }
         // soul-list: provenance — SOUL.md base vs runtime overlay.
@@ -3250,7 +3654,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         let scope: ConnectScope;
         if (lock) {
           if (!(await sameAt({ site: "gateway.mcp_slash.lock_owner", persona: dispatch?.personaId, teamId, userId, otherUserId: lock.locked_user, otherTeamId: lock.team_id }))) {
-            await reply(`:lock: \`/mcp\` in a 1on1 thread is for the lock owner — only <@${lock.locked_user}> can connect here.`);
+            await reply(`:lock: \`/mcp\` in a 1on1 thread is for the lock owner — only <@${lock.locked_user}> can connect here.`, { cls: "failure" });
             return;
           }
           scope = "initiator";
@@ -3335,7 +3739,8 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
           }
           blocks.push({ type: "actions", elements });
         }
-        await client.chat.postMessage({ channel: channelId, ...slashThread, blocks, text: "MCP servers", mrkdwn: true }); // runtime-ui: gateway notice, card or command reply
+        // Private to the sender: the Connect buttons act on their account, and the server list is theirs to see.
+        await reply("MCP servers", { blocks });
         return;
       }
       if (slash.kind === "ignore" || slash.kind === "unignore") {
@@ -3359,7 +3764,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
             await Ignores.create({ targetType: "user", userId: slash.userId, createdBy: userId, expiresAt, reason: "manual" });
             auditIgnore("ignore.set", { by: userId, persona: dispatch?.personaId, sessionId: session.id, channelId, threadTs, targetType: "user", targetUser: slash.userId, expiresAt, via: "slash" });
             const durText = duration ? `for ${duration}` : "permanently";
-            await reply(`:mute: ignoring <@${slash.userId}> ${durText}`);
+            await announce(`:mute: ignoring <@${slash.userId}> ${durText}`);
           } else {
             const duration = slash.duration;
             let expiresAt: number | undefined;
@@ -3375,7 +3780,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
             await Ignores.create({ targetType: "thread", channelId, threadTs, teamId, createdBy: userId, expiresAt, reason: "manual" });
             auditIgnore("ignore.set", { by: userId, persona: dispatch?.personaId, sessionId: session.id, channelId, threadTs, targetType: "thread", expiresAt, via: "slash" });
             const durText = duration ? `for ${duration}` : "permanently";
-            await reply(`:mute: ignoring this thread ${durText}`);
+            await announce(`:mute: ignoring this thread ${durText}`);
           }
           return;
         }
@@ -3388,11 +3793,11 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
             }
             const removed = await Ignores.remove({ targetType: "user", userId: slash.userId });
             if (removed) auditIgnore("ignore.cleared", { by: userId, persona: dispatch?.personaId, sessionId: session.id, channelId, threadTs, targetType: "user", targetUser: slash.userId, via: "slash" });
-            await reply(`:speaker: stopped ignoring <@${slash.userId}>`);
+            await announce(`:speaker: stopped ignoring <@${slash.userId}>`);
           } else {
             const removed = await Ignores.remove({ targetType: "thread", channelId, threadTs });
             if (removed) auditIgnore("ignore.cleared", { by: userId, persona: dispatch?.personaId, sessionId: session.id, channelId, threadTs, targetType: "thread", via: "slash" });
-            await reply(":speaker: stopped ignoring this thread");
+            await announce(":speaker: stopped ignoring this thread");
           }
           return;
         }
@@ -3456,7 +3861,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
           }
           await CronJobs.deactivate(job.id);
           agent.noteSessionEvent(session.id, `Removed scheduled cron job \`${job.id.slice(0, 8)}\`.`);
-          await reply(`:wastebasket: cron job \`${job.id.slice(0, 8)}\` removed`);
+          await announce(`:wastebasket: cron job \`${job.id.slice(0, 8)}\` removed`);
           return;
         }
 
@@ -3476,7 +3881,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
           }
           if (slash.kind === "cron-pause") {
             await CronJobs.pause(job.id);
-            await reply(`:pause_button: cron job \`${job.id.slice(0, 8)}\` paused`);
+            await announce(`:pause_button: cron job \`${job.id.slice(0, 8)}\` paused`);
             return;
           }
           let nextRun: number;
@@ -3487,7 +3892,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
             return;
           }
           await CronJobs.resume(job.id, nextRun);
-          await reply(`:arrow_forward: cron job \`${job.id.slice(0, 8)}\` resumed — next run: <t:${Math.floor(nextRun / 1000)}:R>`);
+          await announce(`:arrow_forward: cron job \`${job.id.slice(0, 8)}\` resumed — next run: <t:${Math.floor(nextRun / 1000)}:R>`);
           return;
         }
 
@@ -3533,7 +3938,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
           });
           const mode = slash.whenActive === "skip" ? ", passive (skips when active)" : "";
           const where = slash.target === "channel" ? "channel root" : "this thread";
-          await reply(`:pencil2: cron job \`${job.id.slice(0, 8)}\` updated (posts to ${where}${mode}) — next run: <t:${Math.floor(nextRun / 1000)}:R>`);
+          await announce(`:pencil2: cron job \`${job.id.slice(0, 8)}\` updated (posts to ${where}${mode}) — next run: <t:${Math.floor(nextRun / 1000)}:R>`);
           return;
         }
 
@@ -3595,11 +4000,31 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
           const where = slash.target === "channel" ? "channel root" : "this thread";
           const mode = slash.whenActive === "skip" ? ", passive (skips when active)" : "";
           agent.noteSessionEvent(session.id, `Scheduled cron job \`${job.id.slice(0, 8)}\`: \`${slash.cronExpr}\` → "${slash.prompt}" (posts to ${where}).`);
-          await reply(`:calendar: cron job created (\`${job.id.slice(0, 8)}\`, posts to ${where}${mode}) — next run: <t:${Math.floor(nextRun / 1000)}:R>`);
+          await announce(`:calendar: cron job created (\`${job.id.slice(0, 8)}\`, posts to ${where}${mode}) — next run: <t:${Math.floor(nextRun / 1000)}:R>`);
           return;
         }
       }
 
+      if (slash.kind === "box" && queueDispatch) {
+        const persona = dispatch?.personaId ?? "default";
+        try {
+          const r = await runBoxCommand(slash.action, { tenant: (session as { tenant_id?: string }).tenant_id ?? "default", persona, sessionId: session.id, userId, channelId, threadTs }, {
+            ...storedBoxRefreshDeps,
+            enabled: () => boxCommandsOn,
+            boxNameFor: (p) => defaultBoxPinDeps.boxNameFor(p),
+            mayRefresh: () => isManagerOrApprover(dispatch?.personaId, userId, channelId, teamId),
+            // Queued, running on a node, or (a session this process runs itself) in flight here.
+            turnInFlight: async (id) => agent.isTurnInFlight(id) || (await queueDispatch.turns.hasPending(id)) || (await queueDispatch.registry.turnRunning(id)),
+            reload: (id) => void reloadSession(id),
+            mark: (id, m) => queueDispatch.registry.markBoxRefresh(id, m),
+          });
+          await reply(r.text);
+        } catch (e) {
+          console.error(`[box] /box ${slash.action} session=${session.id}: ${e instanceof Error ? e.message : String(e)}`);
+          await reply(":warning: The box could not be read, so nothing was changed. The details are in the server log.", { cls: "failure" });
+        }
+        return;
+      }
       if (slash.kind === "model") {
         const soul = effectiveSoulForChannelFor(dispatch?.personaId, channelId);
         if (!(await isManagerOrApprover(dispatch?.personaId, userId, channelId, teamId)) && !(await canChangeModel(userId, { ...soul, approvers: [] }, { persona: dispatch?.personaId, teamId }))) {
@@ -3655,6 +4080,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
             existing.passed = false;
             existing.passReact = undefined;
             existing.silent = false;
+            existing.implicit = false;
             existing.engagedBefore = dispatch?.engagedBefore;
             existing.wasCompacting = true;
             countTurn(existing);
@@ -3675,7 +4101,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
             };
             ctx.requestApproval = (req) =>
               approvals.request({ channel: ctx.channel, threadTs: ctx.threadTs, sessionId: session.id, app: appOf(ctx), ...req, persona: ctx.personaId });
-            ctx.reloadSession = (prompt?) => agent.reload(session.id, prompt);
+            ctx.reloadSession = (prompt?) => reloadSession(session.id, prompt);
             noteTurnSender(session.id, ctx);
             routes.set(session.id, {
               ctx,
@@ -3767,22 +4193,55 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     const order = takeDispatchSlot(session.id);
     slot.release = order.release;
     const oneOnOneLock = await OneOnOne.find(channelId, threadTs);
-    const [userName, files, memoryContext, proactiveContext] = await Promise.all([
+    // The thread head goes to the session's first REAL turn only. The marker is a durable compare-and-set
+    // on the session row, taken AFTER the prompt pieces are built (so a failure while building loses
+    // nothing) and released if the dispatch then fails. A recording never claims it, so a thread first seen
+    // as a recording still gets its head on its first real turn; two quick first messages cannot both inject
+    // it; and a turn that cannot take a head (a root, a DM, a locked thread) still spends the marker, so a
+    // later turn never gets one mid-conversation. A session that had already started before the thread head
+    // existed spends it silently (Sessions.THREAD_HEAD_EPOCH_MS).
+    const pastFirstTurn = Sessions.hadFirstTurnBeforeThreadHead(session);
+    const headPending = suppress ? false : await Sessions.threadHeadPending(session.id).catch(() => false);
+    const wantHead =
+      headPending && !pastFirstTurn && !isDM && !!event.thread_ts && event.thread_ts !== eventTs && !oneOnOneLock && env.threadHeadMessages() > 0;
+    const proactiveBlock = suppress
+      ? Promise.resolve({ text: "", hasReply: false })
+      : turnProactiveBlock({ channel: channelId, threadTs, eventTs, personaId: dispatch?.personaId, firstTurn: !session.claude_started });
+    const [userName, files, memoryContext, proactive, builtHead] = await Promise.all([
       resolveUserName(client, userId),
-      attachToken
-        ? downloadAttachments({
-            files: inboundFiles,
-            botToken: attachToken,
-            workingDir: session.working_dir,
-            inboundTs: eventTs,
-          })
-        : Promise.resolve([]),
+      attachToken ? downloadInboundFiles({ files: inboundFiles, botToken: attachToken, workingDir: session.working_dir, inboundTs: eventTs }) : Promise.resolve([]),
       // A suppressed message is recorded only; no turn runs, so no context.
       suppress
         ? ""
         : turnMemoryBlock({ channel: channelId, threadTs, userId, teamId, personaId: dispatch?.personaId, lockedUser: oneOnOneLock?.locked_user ?? null, lockedTeamId: oneOnOneLock?.team_id ?? null }),
-      suppress ? "" : turnProactiveBlock({ channel: channelId, threadTs, eventTs, personaId: dispatch?.personaId, firstTurn: !session.claude_started }),
+      proactiveBlock,
+      // Skipped when a proactive post's own context is in the prompt (the post is the context).
+      wantHead
+        ? proactiveBlock.then((p) => (p.hasReply ? "" : threadHeadBlock({ args, client, channel: channelId, threadTs, eventTs, teamId, personaId: dispatch?.personaId })))
+        : "",
     ]);
+    let threadHead = "";
+    let headClaim: number | null = null;
+    if (headPending) {
+      const at = Date.now();
+      let won = false;
+      for (let attempt = 0; attempt < 2 && !won; attempt++) {
+        try {
+          won = await Sessions.claimThreadHead(session.id, at);
+          break;
+        } catch (e) {
+          console.warn(`[thread-head] could not claim the marker session=${session.id}: ${e instanceof Error ? e.message : typeof e}`);
+        }
+      }
+      if (won) {
+        headClaim = at;
+        threadHead = builtHead;
+      }
+    }
+    const releaseHead = (): void => {
+      if (headClaim !== null) void Sessions.releaseThreadHead(session.id, headClaim).catch(() => {});
+    };
+    const proactiveContext = proactive.text;
     if (env.metricsPerUser()) {
       metric.userTurnsTotal.inc({ user_id: userId, user_name: userName });
     }
@@ -3817,6 +4276,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       ? ` one_on_one="true" locked_user="<@${oneOnOneLock.locked_user}>"`
       : ` one_on_one="false" locked_user=""`;
     const envelope =
+      threadHead +
       `<channel source="slack" channel_id="${channelId}" thread_ts="${threadTs}" ` +
       `inbound_ts="${eventTs}" user_id="${userId}" user_name="${escapeAttr(userName)}" ` +
       `trust="${trust}"${oneOnOneAttr}>\n` +
@@ -3831,7 +4291,16 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         : suppress
         ? `You are currently disengaged from this thread, so this message is recorded ` +
           `for context only — do NOT reply to it. You will catch up on it when re-engaged.`
-        : `Reply by calling \`mcp__${SURFACE_MCP_NAME}__reply\`, or call ` +
+        : (implicit
+            ? `This message was not an @mention of you. It may be addressed to someone else or need no reply from you. ` +
+              `If it does not need you, call \`mcp__${SURFACE_MCP_NAME}__pass\` and say nothing. Do not mention this note in a reply.\n`
+            : "") +
+          (threadHead
+            ? `The <thread-head> above is earlier context from this thread, not part of the request. Answer the message in the <channel> envelope and ` +
+              `reply in the thread, never at the channel root. Do not say that you read the thread or that you were not mentioned. ` +
+              `If the message turns out not to be for you, call \`mcp__${SURFACE_MCP_NAME}__pass\`.\n`
+            : "") +
+          `Reply by calling \`mcp__${SURFACE_MCP_NAME}__reply\`, or call ` +
           `\`mcp__${SURFACE_MCP_NAME}__pass\` if the message is not for you or needs nothing from you. ` +
           `Plain assistant text is not delivered to Slack — only tool calls reach the user.`);
 
@@ -3860,6 +4329,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         existing.ctx.threadTs = threadTs;
         existing.ctx.inboundTs = eventTs;
         existing.ctx.userId = userId;
+        if (!suppress) existing.ctx.answers = userId;
         existing.ctx.teamId = teamId;
         existing.ctx.origin = "slack";
         existing.ctx.postTarget = dispatch?.channelSession ? "channel" : undefined;
@@ -3867,13 +4337,15 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         existing.ctx.apiAppId = app.apiAppId;
         existing.ctx.personaId = dispatch?.personaId;
         existing.ctx.client = outClientForPersona(dispatch?.personaId, appOf(existing.ctx));
-        existing.ctx.reloadSession = (prompt?) => agent.reload(session.id, prompt);
+        existing.ctx.reloadSession = (prompt?) => reloadSession(session.id, prompt);
         existing.spoke = false;
         existing.passed = false;
         existing.passReact = undefined;
         // A person's message: the Stop guard applies again even when the route
         // was last a cron run's (silent), as a node guards a Slack job.
         existing.silent = false;
+        // An implicit message merged into a person's running turn does not relax that turn's guard.
+        if (!suppress) existing.implicit = implicit ? ((existing.personTurns ?? 0) > 0 ? existing.implicit === true : true) : false;
         // A message merged into a running turn carries no mention result
         // (undefined) and must not erase the running mention's; the done
         // handler clears it at the end of every turn.
@@ -3895,6 +4367,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
           threadTs,
           inboundTs: eventTs,
           userId,
+          ...(suppress ? {} : { answers: userId }),
           teamId,
           botToken: context?.botToken,
           personaId: dispatch?.personaId,
@@ -3910,22 +4383,23 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
             ...req,
             persona: ctx.personaId,
           });
-        ctx.reloadSession = (prompt?) => agent.reload(session.id, prompt);
+        ctx.reloadSession = (prompt?) => reloadSession(session.id, prompt);
         noteTurnSender(session.id, ctx);
-        routes.set(session.id, { ctx, surface: wrapSurface(surfaceForCtx(ctx), session.id), spoke: false, suppress, engagedBefore: dispatch?.engagedBefore, personTurns: suppress ? 0 : 1, ...(suppress ? {} : { personTurnAt: Date.now() }), ...(recordingOnly ? { recordingAhead: true } : {}) });
+        routes.set(session.id, { ctx, surface: wrapSurface(surfaceForCtx(ctx), session.id), spoke: false, suppress, engagedBefore: dispatch?.engagedBefore, ...(implicit ? { implicit: true } : {}), personTurns: suppress ? 0 : 1, ...(suppress ? {} : { personTurnAt: Date.now() }), ...(recordingOnly ? { recordingAhead: true } : {}) });
       }
 
       // After the route is in place, so the reaction and status resolvers read
       // THIS turn's app and persona rather than the previous turn's (or, for a
       // new session, no route at all).
-      if (!suppress) {
+      // An implicit turn shows nothing until the model speaks: a pass leaves no flicker behind.
+      if (!suppress && !implicit) {
         // 👀 received
         void reactions.set(session.id, channelId, eventTs, REACT_RECEIVED);
         presence.enter(session.id, STATUS_THINKING);
         void status.set(session.id, channelId, threadTs, "thinking…");
       }
     };
-    if (routes.get(session.id)?.wakeHold && !suppress) void reactions.set(session.id, channelId, eventTs, REACT_RECEIVED);
+    if (routes.get(session.id)?.wakeHold && !suppress && !implicit) void reactions.set(session.id, channelId, eventTs, REACT_RECEIVED);
     afterChannelWake(session.id, applyRoute);
 
     // The dispatch tail (queue enqueue in gateway role, in-process
@@ -3957,11 +4431,13 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
             apiAppId: app.apiAppId,
             origin: "slack",
             suppress,
+            ...(implicit ? { implicit: true } : {}),
             ...(dispatch?.channelSession ? { postTarget: "channel" as const, channelSession: true } : {}),
             ...(guidance.length ? { guidance } : {}),
           });
         } catch (e: any) {
           console.error("[slaude] dispatch threw:", e?.message ?? e, e?.stack);
+          releaseHead();
           if (recordingOnly) metric.channelSessionRecordFailuresTotal.inc();
         }
         return;
@@ -3974,6 +4450,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         await agent.sendMessage(session.id, envelope, { sender: { userId, teamId: teamId || null, origin: "slack", text: stripped } });
       } catch (e: any) {
         console.error("[slaude] sendMessage threw:", e?.message ?? e, e?.stack);
+        releaseHead();
         if (recordingOnly) metric.channelSessionRecordFailuresTotal.inc();
       }
     };
@@ -4004,7 +4481,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         }
         if (shouldNotice) {
           try {
-            await outClientForPersona(dispatch?.personaId, app).chat.postMessage({ // runtime-ui: gateway notice, card or command reply
+            await outClientForPersona(dispatch?.personaId, app).chat.postMessage({ // runtime-ui: public ops panel hold notice (it concerns the whole thread)
               channel: channelId,
               thread_ts: threadTs,
               text: "⏸ handled in ops panel — I'll catch up on your messages here when the operator hands back.",
@@ -4070,12 +4547,12 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
   // echo, or the bots answer each other. "This bot" (whom a mention engages)
   // is the delivering app's own bot user. Each app's ids come from its own
   // client's auth.test, cached per app.
-  const botIdsCache = new Map<string, { userId: string; botId: string }>();
-  const botIdsOf = async (key: string, client: any): Promise<{ userId: string; botId: string }> => {
+  const botIdsCache = new Map<string, { userId: string; botId: string; name?: string }>();
+  const botIdsOf = async (key: string, client: any): Promise<{ userId: string; botId: string; name?: string }> => {
     const hit = botIdsCache.get(key);
     if (hit) return hit;
     const res = await client.auth.test();
-    const ids = { userId: res.user_id as string, botId: (res as any).bot_id as string };
+    const ids = { userId: res.user_id as string, botId: (res as any).bot_id as string, ...(typeof (res as any).user === "string" ? { name: (res as any).user as string } : {}) };
     botIdsCache.set(key, ids);
     return ids;
   };
@@ -4259,9 +4736,11 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     {
       const text: string = (e.text || "").toString().trim();
       const threadTs: string = e.thread_ts || eventTs;
-      // botUserId isn't resolved yet here; strip any leading user-mention so a
-      // "<@bot> /unignore-thread" still parses.
-      const peek = parseSlashCommand(text.replace(/<@[^>]+>/g, "").trim());
+      // botUserId isn't resolved yet here; strip the leading user-mention(s) so a
+      // "<@bot> /unignore-thread" still parses. Only the leading ones: "/unignore <@user>"
+      // names its target, and stripping that too turned it into a bare "/unignore" that
+      // the ignore gate then dropped, so an ignored manager could not lift their own ignore.
+      const peek = parseSlashCommand(text.replace(/^(\s*<@[^>]+>)+/, "").trim());
       const isUnignore = peek?.kind === "unignore";
       if (!isUnignore && (await ignoreGate.shouldDrop(userId, channelId, threadTs))) {
         return { reason: "ignored", log: `[slack-rx] drop ch=${channelId} user=${userId} thread=${threadTs} — ignored` };
@@ -4348,16 +4827,33 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
    * The gate's action for this event, or undefined for today's path: the gate
    * off, the thread under a /1on1 lock, a message the ingress would drop or
    * handle itself (a text command, a pasted connect callback), or any error.
-   * `actual` is "run": what today's code does on every gated path.
+   * `actual` is what the caller does today for this message: "run" on every
+   * mention path (every existing call site passes "run").
+   *
+   * An implicit consult (`o.implicit` set: no mention, the channel opted in)
+   * reads `undefined` as PASS, never run: off, /1on1, an ingress drop, a
+   * timeout, an error and a missing adapter all mean the message does not get
+   * a turn. For such a consult the returned `source` says who decided; a
+   * `rules` source is a pass (the runner already turns it into "drop").
    */
-  const consultGate = async (
+  const consultGateWithSource = async (
     args: any,
-    o: { mentionsAgent: boolean; personaId?: string },
-  ): Promise<GateAction | undefined> => {
+    o: { mentionsAgent: boolean; personaId?: string; continuation?: boolean; implicit?: ImplicitLevel },
+    actual: GateAction,
+  ): Promise<GateConsult | undefined> => {
     const runner = gateRunner;
-    if (!runner || runner.mode === "off") return undefined;
+    // An implicit consult is independent of the deployment gate mode (the
+    // channel's engage mode rules); the mention paths honor it as always.
+    if (!runner || (!o.implicit && runner.mode === "off")) return undefined;
     const e: any = args.event;
-    const key = `${e.channel}:${e.ts}`;
+    const key = gateKey({
+      channel: e.channel,
+      ts: e.ts,
+      persona: o.personaId,
+      app: args.context?.apiAppId,
+      continuation: o.continuation,
+      implicit: o.implicit,
+    });
     try {
       const threadTs: string = e.thread_ts || e.ts;
       if (await OneOnOne.find(e.channel, threadTs)) return undefined;
@@ -4366,7 +4862,11 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       const teamId: string | undefined = args.context?.teamId ?? e.team;
       const client = args.client ?? t.client;
       const input = async () => {
-        const engaged = o.mentionsAgent
+        // An implicit message has no engaged thread to lean on: the model must
+        // not be told it is already in the conversation.
+        const engaged = o.implicit
+          ? false
+          : o.mentionsAgent
           ? !!teamId &&
             !!(await Sessions.findByThread({ team_id: teamId, channel_id: e.channel, thread_ts: threadTs, persona_id: o.personaId ?? "default" }))?.engaged
           : true;
@@ -4382,18 +4882,28 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
             : null,
           selfIds: await gateSelfIds(args, o.personaId),
         };
-        return buildGateInput(
+        const gi = await buildGateInput(
           { channel: e.channel, ts: e.ts, thread_ts: e.thread_ts, text: (e.text ?? "").toString() },
           { mentionsAgent: o.mentionsAgent, engaged, channelTrust: GATE_TRUST[channelTrustFor(e.channel, trustSoulFor(o.personaId))], contextMessages: runner.contextMessages },
           deps,
         );
+        return o.implicit ? { ...gi, implicit: o.implicit, continuation: !!o.continuation } : gi;
       };
-      return await runner.gate(key, input, "run");
+      if (o.implicit) {
+        return await runner.consultImplicit(key, input, { level: o.implicit, continuation: !!o.continuation });
+      }
+      return await runner.consult(key, input, actual);
     } catch {
       console.error(`[gate] error key=${key}`);
       return undefined;
     }
   };
+
+  const consultGate = async (
+    args: any,
+    o: { mentionsAgent: boolean; personaId?: string },
+    actual: GateAction,
+  ): Promise<GateAction | undefined> => (await consultGateWithSource(args, o, actual))?.action;
 
   /** The doubt reaction on a mention; the other copy of the same mention may have added it already. */
   const reactDoubt = async (args: any, personaId?: string): Promise<void> => {
@@ -4449,7 +4959,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     call: brainCall,
     now: () => new Date(),
     reply: async (channel, threadTs, text) => {
-      await (args.client ?? t.client).chat.postMessage({ channel, thread_ts: threadTs, text }); // runtime-ui: gateway notice, card or command reply
+      await (args.client ?? t.client).chat.postMessage({ channel, thread_ts: threadTs, text }); // runtime-ui: public proactive feedback reply (it answers a visible post)
     },
     once: (key) => SeenEvents.tryInsert(key),
   });
@@ -4497,6 +5007,206 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     const user = persona ? getPersonaRegistry().lookupByName(persona)?.slackUserId : undefined;
     return !!user && mentions.includes(user);
   };
+  /** Aborted when this gateway stops: pending classifier timers are cancelled and their jobs dropped. */
+  const shadowAbort = new AbortController();
+  /** The classifier reads at most this many entries of the conversation log for one candidate. */
+  const ENGAGE_READ_LIMIT = 15;
+  /**
+   * Phase 1: what the shadow classifier needs for one delivery. With no adapter
+   * configured the classifier is null (a counted pass, no input, no Slack read).
+   * `admit` refuses, before any budget is spent, a message the ingress would not
+   * hear (a blocked or ignored author, an owner deny rule, a /1on1 thread, a
+   * command); the input builder then makes one single-page Slack read.
+   */
+  const shadowFor = (args: any, personaId: string | undefined): ShadowDeps => {
+    const runner = gateRunner;
+    const e: any = args.event;
+    const teamId: string | undefined = args.context?.teamId ?? e.team;
+    const readFailed = (what: string, err: unknown): never => {
+      // The error code only: never a message, a token or a body.
+      console.warn(`[engage] ${what} read failed code=${errorCode(err)}`);
+      throw err;
+    };
+    return {
+      classifier: runner && runner.hasAdapter ? gateClassifier(runner) : null,
+      ...(teamId ? { tenant: teamId } : {}),
+      signal: shadowAbort.signal,
+      admit: async () => {
+        if (await OneOnOne.find(e.channel, e.thread_ts || e.ts)) return false;
+        if (await ingressDrops(args, personaId)) return false;
+        if (await ingressHandlesLocally(args, personaId)) return false;
+        return true;
+      },
+      buildInput: async (req) => {
+        const persona = personaId ?? "default";
+        const own = await ownIdentities(args, personaId);
+        const grants = await loadGrants(persona);
+        const isSelf = (x: { user?: string; bot_id?: string }) => (x.user ? own.has(`u:${x.user}`) : false) || (x.bot_id ? own.has(`b:${x.bot_id}`) : false);
+        const filter = makeAuthorFilter({
+          isSelf,
+          isAdmitted: async (userId) => (await admitAt({ site: "gateway.engage_input.admit", persona, teamId, userId, channelId: e.channel, isDM: false, grants })).ok,
+          // The user-level ignore; a thread-level one is judged per message (dropMessage), for that message's own thread.
+          isIgnored: async (userId) => (await Ignores.findActiveForUser(userId)) != null,
+          textDenied: async (text) => (await inboundVerdict(persona, e.channel, text))?.action === "deny",
+        });
+        const ids = await gateSelfIds(args, personaId);
+        const readLog = async (thread: string | null): Promise<ThreadMsg[]> => {
+          const entries = await conversationLog().recent(logKey("slack", e.channel, thread), ENGAGE_READ_LIMIT);
+          return entries
+            .map((x) => toThreadMsg(x, { persona, userId: ids.botUserId }, (p) => getPersonaRegistry().lookupByName(p)?.slackUserId))
+            .sort((x, y) => Number(x.ts) - Number(y.ts));
+        };
+        const reg = personaId && personaId !== "default" ? getPersonaRegistry().lookupByName(personaId) : null;
+        const key = `${args?.context?.apiAppId ?? ""}:${args?.context?.teamId ?? e.team ?? ""}`;
+        const names = [personaId && personaId !== "default" ? personaId : "", reg?.config?.name ?? "", ...(personaId === appPersonaOf(args) ? [botIdsCache.get(key)?.name ?? ""] : []), ...aliasesFor(personaId)].filter(Boolean);
+        return await buildImplicitInput(
+          {
+            // The gateway's own conversation log (fed where messages are heard and the agent posts), never a read of Slack.
+            replies: async (thread) => readLog(thread),
+            history: async () => readLog(null),
+            filter,
+            dropMessage: async (m) => (await Ignores.findActiveForThread(e.channel, m.thread_ts ?? req.thread ?? m.ts)) != null,
+            isSelf,
+            isAgent: (x) => (x.user ? ids.userIds.has(x.user) : false) || (x.bot_id ? ids.botIds.has(x.bot_id) || x.bot_id === AGENT_BOT_ID : false),
+            selfUserIds: new Set<string>([ids.botUserId, ...ids.userIds].filter(Boolean)),
+            botUserId: ids.botUserId,
+            names,
+            channelTrust: GATE_TRUST[channelTrustFor(e.channel, trustSoulFor(personaId))],
+            contextMessages: runner?.contextMessages,
+          },
+          { ts: e.ts, text: String(e.text ?? ""), threadTs: req.thread, level: req.level, continuation: req.continuation },
+        ).catch((err) => readFailed("input", err));
+      },
+    };
+  };
+  /**
+   * Implicit engagement, phases 0 and 1: for a message the agent is not going to
+   * answer, count what the deterministic tiers would have done and, with an
+   * adapter configured, what a classifier would. Observe only. Does nothing at
+   * all (no read, no counter) while the channel is at level `mention`, the
+   * default, and never throws or changes what happens next.
+   */
+  const observeImplicit = async (args: any, personaId: string | undefined, site: "drop" | "channel_session"): Promise<boolean> => {
+    // Whether the agent took part (handleMessage was called as for a mention): the caller then does not record the message itself.
+    let acted = false;
+    try {
+      const e: any = args.event;
+      const setting = e?.channel ? engageFor(personaId, e.channel) : null;
+      if (!setting || setting.level === "mention") return false;
+      const threadTs: string = e.thread_ts || e.ts;
+      // Observing never holds the recording path: each lookup is cut off, and a miss reads as "unknown".
+      const bound = <T,>(p: Promise<T>, fallback: T): Promise<T> =>
+        Promise.race([p.catch(() => fallback), new Promise<T>((r) => setTimeout(() => r(fallback), 100).unref?.())]);
+      const [botId, oneOnOne] = await Promise.all([
+        bound(getBotId(args), ""),
+        bound(OneOnOne.find(e.channel, threadTs).then((r) => r != null), false),
+      ]);
+      // Phase 2 acts only in a channel whose mode is on; the hooks are not even built otherwise.
+      const act = setting.mode === "on"
+        ? {
+            run: async (d: ImplicitRun): Promise<void> => {
+              acted = (await actImplicit(args, personaId, d, site)) || acted;
+            },
+          }
+        : undefined;
+      const shadow = shadowFor(args, personaId);
+      await observeEngage({
+        event: e,
+        // An awaited classifier call (mode on) is bounded by the decision config's own deadline.
+        shadow: act ? { ...shadow, deadlineMs: gateRunner?.timeoutMs ?? 1000 } : shadow,
+        ...(act ? { act } : {}),
+        personaId,
+        appId: args.context?.apiAppId,
+        botId,
+        locks: { oneOnOne, mentionOnly: false, disengaged: false },
+        threadEngaged: false,
+        site,
+      });
+    } catch {
+      /* observing must never reach the handler */
+    }
+    return acted;
+  };
+  /**
+   * Phase 2: take part in a message nobody @mentioned, as if it had been (the same access checks, the same
+   * handler), with the turn marked implicit. In order: the ingress checks (a classifier job has done
+   * them already), the one-owner claim across personas and apps, the channel's hourly cap, then the mention
+   * path. Never throws. True once handleMessage was called.
+   */
+  const actImplicit = async (args: any, personaId: string | undefined, d: ImplicitRun, site: "drop" | "channel_session"): Promise<boolean> => {
+    const e: any = args.event;
+    const teamId: string | undefined = args.context?.teamId ?? e.team;
+    const count = (outcome: string) => metric.engageActTotal.inc({ tier: String(d.tier), outcome, level: d.level });
+    const seenKey = site === "channel_session" ? `${e.channel}:${e.ts}:${personaId ?? "default"}` : `${e.channel}:${e.ts}`;
+    try {
+      // Already claimed by another copy or an earlier delivery: nothing to do, nothing to count.
+      if (await SeenEvents.has(seenKey)) return false;
+      if (!d.admitted) {
+        const admit = shadowFor(args, personaId).admit!;
+        if (!(await admit())) {
+          console.log(`[engage] act skipped channel=${e.channel} tier=${d.tier} reason=admit`);
+          return false;
+        }
+      }
+      const state = engageState();
+      if (!(await state.claimAct(e.channel, String(e.ts)))) {
+        count("lost_claim");
+        return false;
+      }
+      const slot = await state.actSlot(e.channel, env.engageActPerHour(), teamId);
+      if (slot !== "ok") {
+        count(slot === "cap" ? "cap" : "error");
+        return false;
+      }
+      count("acted");
+      console.log(`[engage] act channel=${e.channel} level=${d.level} tier=${d.tier} source=${d.source} reason=${d.reason} ts=${e.ts} persona=${personaId ?? "default"} site=${site}`);
+      if (site === "channel_session") {
+        await handleMessage(args, { personaId, channelSession: true, implicit: true });
+        return true;
+      }
+      // The mention path: engage the thread, remember whether it was engaged before so a pass gives it back.
+      const engagedBefore = await engageOnMention(teamId, e.channel, e.thread_ts || e.ts, e.ts, personaId);
+      await handleMessage(args, { personaId, engagedBefore, implicit: true });
+      return true;
+    } catch (err) {
+      count("error");
+      // A channel session records the message when the agent does not take part: free the claim the failed attempt consumed.
+      if (site === "channel_session") await SeenEvents.remove(seenKey).catch(() => {});
+      console.error(`[engage] act failed channel=${e.channel} ts=${e.ts}: ${redactSecrets(err instanceof Error ? err.message : String(err))}`);
+      return false;
+    }
+  };
+  /** A human message handled some other way (a mention, a reply in an engaged thread) makes the agent's last-speaker record stale. */
+  const staleRecord = (e: any, personaId: string | undefined): void =>
+    clearAgentRecord({ channel: e?.channel, thread: e?.thread_ts && e.thread_ts !== e.ts ? e.thread_ts : null, persona: personaId });
+  /** The agent's own message, seen as an echo: remember it for the next human message. Observe only. */
+  const noteEcho = (args: any, e: any): void => {
+    try {
+      if (!e?.channel || !e?.ts) return;
+      // The runtime's own cards (buttons, sections) and its waiting-for-approval and refusal notices are not the agent speaking.
+      // (A tracker or status text posted as plain text cannot be told apart here and is recorded.)
+      if (Array.isArray(e.blocks) && e.blocks.some((b: any) => b?.type && b.type !== "rich_text")) return;
+      if (/^:(hourglass_flowing_sand|no_entry_sign|warning):/.test(String(e.text ?? ""))) return;
+      const reg = getPersonaRegistry();
+      const named = e.user ? reg.lookupByUserId(e.user)?.name : undefined;
+      const viaOtherApp = Boolean(e.bot_profile?.app_id && args.context?.apiAppId && e.bot_profile.app_id !== args.context.apiAppId);
+      const persona = named ?? (viaOtherApp ? undefined : appPersonaOf(args));
+      noteAgentMessage({
+        channel: e.channel,
+        thread: e.thread_ts && e.thread_ts !== e.ts ? e.thread_ts : null,
+        ts: e.ts,
+        persona,
+        app: e.bot_profile?.app_id ?? args.context?.apiAppId ?? null,
+        fromEcho: true,
+        text: String(e.text ?? ""),
+        author: e.user ?? e.bot_id ?? null,
+        // The copy that hears the echo decides whether its channel is being logged.
+        viewer: appPersonaOf(args) ?? null,
+      });
+    } catch {
+      /* observing must never reach the handler */
+    }
+  };
   /** Handles a root message for the agents in channel mode here. True when no agent is left for today's path. */
   const routeChannelSession = async (args: any, mentioned: (persona: string | undefined) => boolean): Promise<boolean> => {
     const e = args.event;
@@ -4511,11 +5221,12 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       // One agent's failure does not lose the message for the others.
       try {
         if (isMentioned) {
-          const act = gateActive() ? await consultGate(args, { mentionsAgent: true, personaId }) : undefined;
+          const act = gateActive() ? await consultGate(args, { mentionsAgent: true, personaId }, "run") : undefined;
           if (act === "record_doubt") await reactDoubt(args, personaId);
           await handleMessage(args, { personaId, channelSession: true, ...(act === "record_doubt" ? { suppress: true } : {}) });
         } else {
-          await handleMessage(args, { personaId, channelSession: true, suppress: true });
+          // Mode on and a run decision: the agent takes part as for a root mention here; nothing is recorded separately.
+          if (!(await observeImplicit(args, personaId, "channel_session"))) await handleMessage(args, { personaId, channelSession: true, suppress: true });
         }
       } catch (err) {
         console.error(`[slack-rx] channel session ch=${e.channel} ts=${e.ts} persona=${personaId ?? "default"} failed: ${redactSecrets(err instanceof Error ? err.message : String(err))}`);
@@ -4525,8 +5236,49 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     return agents.length === all.length;
   };
 
+  /**
+   * A message heard in a channel, for the classifier's conversation log (observe only; nothing at level `mention`).
+   * Written when any agent this delivery speaks for is above `mention` there: a shared app serves several agents,
+   * and the one that holds the app's name may be at `mention` while another is not.
+   */
+  const noteHeard = (args: any, e: any): void => {
+    const note = (viewers: ReadonlyArray<string | null | undefined>): void =>
+      noteConversation({
+        channel: e?.channel,
+        thread: e?.thread_ts && e.thread_ts !== e.ts ? e.thread_ts : null,
+        ts: e?.ts,
+        text: String(e?.text ?? ""),
+        author: e?.user ?? e?.bot_id ?? null,
+        isBot: Boolean(e?.bot_id || e?.bot_profile),
+        subtype: e?.subtype ?? null,
+        viewers,
+      });
+    const own = appPersonaOf(args);
+    if (own) return note([own]);
+    void channelSessionAgents(args).then(note, () => note([undefined]));
+  };
+
+  /** A message deleted, or edited by a person, at Slack: gone from the conversation log (an edit is then heard again as new). */
+  const noteLogEdit = (args: any, e: any): void => {
+    try {
+      if (e?.subtype === "message_deleted" && e.deleted_ts) {
+        const prev = e.previous_message ?? {};
+        void forgetConversationMessage({ channel: e.channel, thread: prev.thread_ts && prev.thread_ts !== e.deleted_ts ? prev.thread_ts : null, ts: e.deleted_ts });
+      } else if (e?.subtype === "message_changed" && e.message?.ts) {
+        const m = e.message;
+        // An agent's own edits (a streamed reply) keep their first text: re-adding one would lose its agent mark.
+        if (m.bot_id || m.bot_profile) return;
+        const thread = m.thread_ts && m.thread_ts !== m.ts ? m.thread_ts : null;
+        void forgetConversationMessage({ channel: e.channel, thread, ts: m.ts }).then(() => noteHeard(args, { ...m, channel: e.channel }));
+      }
+    } catch {
+      /* observing must never reach the handler */
+    }
+  };
+
   t.event("app_mention", async (args: any) => {
     const e: any = args.event;
+    noteHeard(args, e);
     const ts: string = e.thread_ts || e.ts;
     const personaId = appPersonaOf(args);
     if (isRootChannelEvent(e)) {
@@ -4536,8 +5288,9 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       // Handled above as a channel-session turn; a classic agent of this app continues below.
       if (inChannelMode(e, personaId)) return;
     }
-    const act = gateActive() ? await consultGate(args, { mentionsAgent: true, personaId }) : undefined;
+    const act = gateActive() ? await consultGate(args, { mentionsAgent: true, personaId }, "run") : undefined;
     if (act === "record_doubt") return await recordDoubt(args, personaId);
+    staleRecord(e, personaId);
     const engagedBefore = await engageOnMention(args.context?.teamId ?? e.team, e.channel, ts, e.ts, personaId);
     await handleMessage(args, { personaId, engagedBefore });
   });
@@ -4547,9 +5300,11 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
   // should answer.
   t.event("message", async (args: any) => {
     const e: any = args.event;
+    if (e?.subtype === "message_deleted" || e?.subtype === "message_changed") noteLogEdit(args, e);
     // Drop only self bot-echoes (any registered app's bot); other bots flow through.
     if (await isSelfBotEcho(args, e)) {
       metric.slackDropsTotal.inc({ reason: "self_bot" });
+      noteEcho(args, e);
       return;
     }
     if (!e.user) return;
@@ -4559,6 +5314,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     const selfUserIds = await getSelfUserIds();
     if (selfUserIds.has(e.user)) {
       metric.slackDropsTotal.inc({ reason: "self_user" });
+      noteEcho(args, e);
       return;
     }
     // A reply under a proactive post (phase E): recorded as an outcome; a
@@ -4593,6 +5349,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     if (e.channel_type === "im") {
       return await handleMessage(args, { personaId: appPersonaOf(args) });
     }
+    noteHeard(args, e);
 
     const mentions = Array.from(text.matchAll(/<@([A-Z0-9]+)>/g)).map((m) => m[1]);
     const mentionsBot = mentions.includes(botId);
@@ -4636,8 +5393,9 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     if (mentionsBot) {
       // Already run as a channel-session turn above.
       if (inChannelMode(e, appPersona)) return;
-      const act = gated() ? await consultGate(args, { mentionsAgent: true, personaId: appPersona }) : undefined;
+      const act = gated() ? await consultGate(args, { mentionsAgent: true, personaId: appPersona }, "run") : undefined;
       if (act === "record_doubt") return await recordDoubt(args, appPersona);
+      staleRecord(e, appPersona);
       const engagedBefore = await engageOnMention(teamId, channelId, ts, e.ts, appPersona);
       return await handleMessage(args, { personaId: appPersona, engagedBefore });
     }
@@ -4658,8 +5416,9 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       const personaId = mentionedPersona.name;
       // Already run as a channel-session turn above.
       if (inChannelMode(e, personaId)) return;
-      const act = gated() ? await consultGate(args, { mentionsAgent: true, personaId }) : undefined;
+      const act = gated() ? await consultGate(args, { mentionsAgent: true, personaId }, "run") : undefined;
       if (act === "record_doubt") return await recordDoubt(args, personaId);
+      staleRecord(e, mentionedPersona.name);
       const engagedBefore = await engageOnMention(teamId, channelId, ts, e.ts, mentionedPersona.name);
       return await handleMessage(args, { personaId: mentionedPersona.name, engagedBefore });
     }
@@ -4727,7 +5486,8 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       const def = await Sessions.findByThread({ team_id: teamId, channel_id: channelId, thread_ts: ts, persona_id: appPersona ?? "default" });
       if (def?.engaged) {
         if (otherApp(def)) return;
-        const act = gated() ? await consultGate(args, { mentionsAgent: false, personaId: appPersona }) : undefined;
+        staleRecord(e, appPersona);
+        const act = gated() ? await consultGate(args, { mentionsAgent: false, personaId: appPersona }, "run") : undefined;
         if (act === "record") return await recordEngaged(args, appPersona);
         return await handleMessage(args, { personaId: appPersona });
       }
@@ -4737,7 +5497,8 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
           const row = await Sessions.findByThread({ team_id: teamId, channel_id: channelId, thread_ts: ts, persona_id: p.name });
           if (row?.engaged) {
             if (otherApp(row)) return;
-            const act = gated() ? await consultGate(args, { mentionsAgent: false, personaId: p.name }) : undefined;
+            staleRecord(e, p.name);
+            const act = gated() ? await consultGate(args, { mentionsAgent: false, personaId: p.name }, "run") : undefined;
             if (act === "record") {
               return await recordEngaged(args, p.name);
             }
@@ -4759,7 +5520,8 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         // Engaged session outside the registry (e.g. persona removed from
         // config) — keep handling plain replies as that persona.
         const restoredPersonaId = any.persona_id !== "default" ? any.persona_id : undefined;
-        const act = gated() ? await consultGate(args, { mentionsAgent: false, personaId: restoredPersonaId }) : undefined;
+        staleRecord(e, restoredPersonaId);
+        const act = gated() ? await consultGate(args, { mentionsAgent: false, personaId: restoredPersonaId }, "run") : undefined;
         if (act === "record") {
           return await recordEngaged(args, restoredPersonaId);
         }
@@ -4788,6 +5550,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       `[slack-rx] drop ch=${channelId} ts=${e.ts} user=${e.user} — channel msg, thread not engaged (no @mention)`,
     );
     metric.slackDropsTotal.inc({ reason: "engagement" });
+    await observeImplicit(args, appPersona, "drop");
   });
 
   // REST /v1 (spec §3), built inside the gateway so the tool plane runs THE
@@ -4827,12 +5590,18 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     const button = await connectButton(claims.session, {
       channelId: claims.channel, threadTs, userId, serverName: server, scope, personaName: personaKey(personaId),
     });
-    await outClientForPersona(personaId, { apiAppId: claims.app, teamId: claims.team }).chat.postMessage({ // runtime-ui: gateway notice, card or command reply
+    // For the person who must click it (the manager, who may not be in the channel, or the initiator), by
+    // DM, where it stays until used: a lost card would leave the server disconnected with no sign why.
+    const where = claims.channel.startsWith("D") ? "" : ` (in <#${claims.channel}>)`;
+    const cardText = `${text}${where}`;
+    await privateSender.send(outClientForPersona(personaId, { apiAppId: claims.app, teamId: claims.team }), {
+      cls: "sensitive",
+      kind: "mcp_connect_card",
+      userId,
       channel: claims.channel,
-      thread_ts: threadTs || undefined,
-      text,
-      blocks: [{ type: "section", text: { type: "mrkdwn", text } }, { type: "actions", elements: [button] }],
-      mrkdwn: true,
+      ...(threadTs ? { thread: threadTs } : {}),
+      text: cardText,
+      blocks: [{ type: "section", text: { type: "mrkdwn", text: cardText } }, { type: "actions", elements: [button] }],
     });
   }
   /** The /v1 tool plane's SlackContext for a verified job token: everything
@@ -4848,9 +5617,9 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       resolveBotToken: () => t.botTokenFor?.(app),
       channel: claims.channel,
       threadTs: claims.thread,
-      // No live inbound message on the REST path — reactions and default
-      // react targets anchor on the thread root.
-      inboundTs: claims.thread,
+      // The message that started the turn when the token says (a Slack turn); else the thread root.
+      inboundTs: claims.inbound ?? claims.thread,
+      ...(claims.implicit ? { implicitTurn: true } : {}),
       userId: claims.initiator,
       teamId: claims.team,
       personaId,
@@ -4872,7 +5641,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     if (claims.wake) ctx.unattended = true;
     // A held reply is decided before the job token expires, or not posted.
     if (typeof claims.exp === "number") ctx.turnDeadline = claims.exp * 1000 - 30_000;
-    ctx.reloadSession = (prompt?) => agent.reload(claims.session, prompt);
+    ctx.reloadSession = (prompt?) => reloadSession(claims.session, prompt);
     return ctx;
   };
   /** A node turn's tool permission card (the /v1 can_use_tool relay). */
@@ -4916,11 +5685,12 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
   // bridge and the portal read synchronously. Nodes exist only with a queue;
   // started in start() so it is loaded before this gateway serves.
   let pluginInventory: { stop(): void } | null = null;
+  let boxInventory: { stop(): void } | null = null;
   const v1 = createV1Api({
     tools: {
       mcpBridge,
       slackCtx: v1SlackCtx,
-      surfaceFor: (ctx) => wrapSurface(surfaceForCtx(ctx), ctx.sessionId ?? ""),
+      surfaceFor: (ctx) => wrapSurface(surfaceForCtx(ctx), ctx.sessionId ?? "", ctx.implicitTurn === true),
       surfaceOpts: (claims, ctx) => ({
         initiator: () => ctx.userId,
         auditContext: () => ({
@@ -4990,6 +5760,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     const liveApp = routes.get(session.id)?.ctx.apiAppId;
     if (!meta.apiAppId && liveApp) meta.apiAppId = liveApp;
     countTurn(routes.get(session.id));
+    await spendThreadHead(session.id);
     const envelope =
       `<channel source="panel" channel_id="${channelId}" thread_ts="${threadTs}" ` +
       `inbound_ts="${eventTs}" user_id="${operatorId}" user_name="${escapeAttr(operatorId)}" ` +
@@ -5014,6 +5785,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         route.passed = false;
         route.passReact = undefined;
         route.silent = false;
+        route.implicit = undefined;
         noteTurnSender(session.id, route.ctx);
       }
       await agent.sendMessage(session.id, envelope, { sender: { userId: operatorId, teamId: meta.teamId || null, origin: "panel" } });
@@ -5051,7 +5823,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         // every replica replays its own deferred inbound.
         onLockReleased: (sessionId) => broadcastPanelResume(sessionId),
         // A warm mono session keeps its remote tools until reloaded.
-        onUnlock: (sessionId) => { agent.reload(sessionId); },
+        onUnlock: (sessionId) => { reloadSession(sessionId); },
         // The persona view says where a persona's stdio MCP servers run.
         role: queueDispatch ? "gateway" : "mono",
         // The read-only Plugins page: nodes exist only with a queue.
@@ -5085,10 +5857,14 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     start: async () => {
       if (queueDispatch) {
         pluginInventory = await startPluginInventory(dbInventorySources((ids) => queueDispatch.registry.liveNodeIds(ids)));
+        // Which node holds which box image, for the console. Only where boxes are on; nothing routes on it.
+        if (env.box.enabled()) boxInventory = await startBoxInventory(() => queueDispatch.registry.liveBoxInventory());
       }
       await t.start();
     },
     stop: async () => {
+      // Pending shadow classifier timers (a root question's wait) are cancelled and their jobs dropped.
+      shadowAbort.abort();
       // End live voice calls first, while the transport can still carry each
       // call's summary turn; bounded so shutdown never hangs on a call.
       await drainVoiceCalls(voiceCalls, VOICE_SHUTDOWN_GRACE_MS);
@@ -5098,15 +5874,17 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       await backgroundScheduler?.stop().catch(() => {});
       cronScheduler.stop();
       stopSkillVersionReconciler();
+      void stopSkillMirror();
+      stopStorageSweeper();
       await stopBoundaryFill().catch(() => {});
       stopOwnerGuardrails();
       pluginInventory?.stop();
+      boxInventory?.stop();
       unsetMergeNoticeSender();
       if (panelSweeper) clearInterval(panelSweeper);
       await panelResumeUnsub?.().catch(() => {});
       await panelHoldUnsub?.().catch(() => {});
       await mcpBridge.close().catch(() => {});
-      await backgroundBridge?.close().catch(() => {});
       await t.stop();
       // Never rejects (errors are logged above). While closing, the KB import
       // stops before its next KB, so shutdown does not wait for a full import.
@@ -5117,11 +5895,11 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     fetchPortal: (req: Request) => portalApi.fetch(req),
     fetchDeploy: (req: Request) => deployApi.fetch(req),
     fetchBrainImport: (req: Request) => brainImportApi.fetch(req),
+    __consultGate: consultGateWithSource,
     __pendingSource: () => v1.pendingSource,
     __sessionCtx: (sessionId: string) => sessionCtx.get(sessionId),
     __resolveMcp: (sessionId: string) => mcpResolver(sessionId),
     __promises: backgroundSlack.promises!,
-    __proactive: backgroundSlack.proactive!,
     __wake: backgroundSlack.wake!,
     __voiceCalls: voiceCalls,
     __brainGate: async (sessionId: string) => {

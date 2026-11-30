@@ -35,6 +35,7 @@ import { sessionGuardrails, type SessionGuardrails } from "../../guardrails/reso
 import { cachedGuardrails, currentGuardrails, failedSetExists, failedSetExistsCached, guardrailsFailure } from "../../guardrails/snapshot";
 import { failureText } from "../core/failure-codes";
 import type { AppRef } from "../core/transport";
+import { noteAgentMessage } from "../engage/record";
 
 /** Where agent text is going. `runtime` is the runtime's own text through a surface: formatted, never ruled. */
 export type OutboundKind =
@@ -57,19 +58,22 @@ interface Profile {
   soul: boolean;
   /** Secret masking (src/redact). */
   secrets: boolean;
+  /** Posted as a chat message by a path that can send a markdown block (see slackMessage): raw markdown when the flag is on. */
+  blocks?: boolean;
 }
 
 const MESSAGE: Profile = { mrkdwn: true, soul: true, secrets: false };
+const CHAT: Profile = { ...MESSAGE, blocks: true };
 const RAW: Profile = { mrkdwn: false, soul: false, secrets: false };
 
 /** Each path's formatting, exactly as it was before the choke point. */
 export const PROFILES: Record<OutboundKind, Profile> = {
-  reply: MESSAGE,
-  edit: MESSAGE,
+  reply: CHAT,
+  edit: CHAT,
   upload_caption: MESSAGE,
   ephemeral: MESSAGE,
-  post_message: MESSAGE,
-  runtime: MESSAGE,
+  post_message: CHAT,
+  runtime: CHAT,
   // The wake tool converts to mrkdwn before its restraint checks; the post masks secrets.
   proactive_post: { mrkdwn: false, soul: false, secrets: true },
   // Escaped and clipped by the card after this.
@@ -77,7 +81,7 @@ export const PROFILES: Record<OutboundKind, Profile> = {
   canvas: RAW,
   topic: RAW,
   // The todo and task trackers: the runtime renders them, the model writes their items.
-  todo: MESSAGE,
+  todo: CHAT,
 };
 
 export interface OutboundOptions {
@@ -100,6 +104,10 @@ export interface OutboundOptions {
   signal?: AbortSignal;
   /** An edit: the message it rewrites (a held phrase approved or denied there is remembered). */
   ref?: string;
+  /** The person this post answers: set only for an interactive reply to a human turn (not a wake, cron, panel or unattended turn). For the engage last-speaker record. */
+  replyTo?: string | null;
+  /** post_message only: the thread the post actually lands in (null: the channel's top level), which may differ from the session's. */
+  destThread?: string | null;
 }
 
 /** Less time than this left: a text is not held (a card no one can answer), it is refused. */
@@ -111,9 +119,11 @@ export type OutboundVerdict =
   | { action: "hold"; text: string; message: string; slug: string; ruleId: string; hits: RuleHit[]; deciding: RuleHit; spans: string };
 
 /** The formatting a kind has always had. */
-export function formatOutbound(text: string, kind: OutboundKind, persona?: string | null): string {
+export function formatOutbound(text: string, kind: OutboundKind, persona?: string | null, plain = false): string {
   const p = PROFILES[kind];
-  let out = p.mrkdwn ? mdToMrkdwn(text) : text;
+  // A chat message sent as a markdown block keeps its raw markdown (slackMessage converts it only past the block limit). `plain`: text for a path that cannot send blocks.
+  const keepMarkdown = p.blocks === true && !plain && env.slackMarkdownBlocks();
+  let out = p.mrkdwn && !keepMarkdown ? mdToMrkdwn(text) : text;
   if (p.soul) out = redactSlack(out, redactPatternsFor(persona));
   if (p.secrets) out = redactSecrets(out);
   return out;
@@ -279,9 +289,33 @@ const turnOver = (o: OutboundOptions, now = Date.now()) => !!o.signal?.aborted |
 
 /** outbound(), then post, holding the text on a card when a rule says approve. */
 export async function deliver(text: string, o: OutboundOptions, io: DeliverIo): Promise<Delivered> {
+  /**
+   * An agent post that reached the channel as its answer: remember it as the
+   * channel's last speaker (observe only; a no-op unless the channel opted
+   * in). Not a held-reply placeholder, and not a kind that is not a spoken
+   * message. A proactive post is recorded through its echo, not here.
+   */
+  const spoke = (ref: string | undefined, text: string): void => {
+    if ((o.kind !== "reply" && o.kind !== "post_message") || !o.channel || typeof ref !== "string") return;
+    // Where it landed: a post_message names its own thread (null: the channel's top level); a reply goes to the session's thread.
+    const sessionThread = o.thread && o.thread.channel === o.channel ? (o.thread.threadTs ?? null) : null;
+    noteAgentMessage({
+      channel: o.channel,
+      thread: o.kind === "post_message" && o.destThread !== undefined ? o.destThread : sessionThread,
+      ts: ref,
+      text,
+      persona: o.persona,
+      app: o.app?.apiAppId ?? null,
+      repliedToUser: o.replyTo ?? null,
+    });
+  };
   const v = await outbound(text, o);
   if (v.action === "deny") return { ok: false, error: v.message };
-  if (v.action === "send") return { ok: true, ref: await io.post(v.text) };
+  if (v.action === "send") {
+    const ref = await io.post(v.text);
+    spoke(ref, v.text);
+    return { ok: true, ref };
+  }
   const refuse = (reason: string): Delivered => {
     record(o, v.hits, v.deciding, "deny");
     return { ok: false, error: `${v.message} Not posted: ${reason}.` };
@@ -292,7 +326,9 @@ export async function deliver(text: string, o: OutboundOptions, io: DeliverIo): 
   if (before && !before.approved) return refuse("an approver already declined it in this message");
   if (before && before.approved && before.spans === v.spans) {
     record(o, v.hits, v.deciding, "audit");
-    return { ok: true, ref: await io.post(v.text) };
+    const ref = await io.post(v.text);
+    spoke(ref, v.text);
+    return { ok: true, ref };
   }
   const now = Date.now();
   const left = Math.min(env.guardrailApproveTimeoutSec() * 1000, o.deadline !== undefined ? o.deadline - now : Infinity);
@@ -333,10 +369,12 @@ export async function deliver(text: string, o: OutboundOptions, io: DeliverIo): 
     if (placeholder && io.edit) {
       await io.edit(placeholder, v.text);
       memo(o.ref ?? placeholder, true);
+      spoke(placeholder, v.text);
       return { ok: true, ref: placeholder, note: `held for approval, approved by <@${d.by}>` };
     }
     const ref = await io.post(v.text);
     memo(o.ref ?? ref, true);
+    spoke(ref, v.text);
     return { ok: true, ref, note: `held for approval, approved by <@${d.by}>` };
   }
   const reason = d.by === "system" ? (d.note?.startsWith("timeout") ? "no approver decided in time" : d.note === "aborted" ? "the turn was stopped" : (d.note ?? "not approved")) : `denied by <@${d.by}>`;

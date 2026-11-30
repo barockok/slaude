@@ -282,15 +282,23 @@ describe("decision gate at the Slack ingress", () => {
       return { ok: true, messages: page, response_metadata: { next_cursor: next } };
     };
     const f = fakeAdapter();
-    const g = makeGw(runner("on", f.a), replies);
-    await g.emit("message", msg(g.t.client, "<@USLAUDEBOT> and now?", ts, { thread }));
-    expect(calls.length).toBeLessThanOrEqual(5);
-    expect(f.states[0]!.recent.map((r) => r.text)).toEqual(Array.from({ length: 8 }, (_, i) => `m${587 + i}`));
+    // The thread head makes its own bounded read on a session's first turn; off here so this counts the gate's.
+    const saved = process.env.SLAUDE_THREAD_HEAD_MESSAGES;
+    process.env.SLAUDE_THREAD_HEAD_MESSAGES = "0";
+    try {
+      const g = makeGw(runner("on", f.a), replies);
+      await g.emit("message", msg(g.t.client, "<@USLAUDEBOT> and now?", ts, { thread }));
+      expect(calls.length).toBeLessThanOrEqual(5);
+      expect(f.states[0]!.recent.map((r) => r.text)).toEqual(Array.from({ length: 8 }, (_, i) => `m${587 + i}`));
+    } finally {
+      if (saved === undefined) delete process.env.SLAUDE_THREAD_HEAD_MESSAGES;
+      else process.env.SLAUDE_THREAD_HEAD_MESSAGES = saved;
+    }
   });
 
   it("an off runner is never consulted", async () => {
     let calls = 0;
-    const off: GateRunner = { mode: "off", contextMessages: 8, gate: async () => { calls++; return undefined; } };
+    const off: GateRunner = { mode: "off", contextMessages: 8, hasAdapter: true, consult: async () => undefined, consultImplicit: async () => undefined, gate: async () => { calls++; return undefined; } };
     expect(await scenario(makeGw(off))).toEqual(TODAY);
     expect(calls).toBe(0);
   });
@@ -298,7 +306,7 @@ describe("decision gate at the Slack ingress", () => {
   it("no thinking_face on a mention the other copy already handled", async () => {
     // A recomputed decision: the first copy runs, the second is doubted.
     let n = 0;
-    const flip: GateRunner = { mode: "on", contextMessages: 8, gate: async () => (n++ === 0 ? "run" : "record_doubt") };
+    const flip: GateRunner = { mode: "on", contextMessages: 8, hasAdapter: true, consult: async () => { const a = n++ === 0 ? "run" as const : "record_doubt" as const; return { action: a, source: "adapter" as const }; }, consultImplicit: async () => undefined, gate: async () => (n++ === 0 ? "run" : "record_doubt") };
     const g = makeGw(flip);
     const ts = nextTs();
     await mention(g, ts, "<@USLAUDEBOT> help me");
@@ -339,7 +347,7 @@ describe("decision gate at the Slack ingress", () => {
   });
 
   it("a gate that throws keeps today's path", async () => {
-    const boom: GateRunner = { mode: "on", contextMessages: 8, gate: async () => { throw new Error("boom"); } };
+    const boom: GateRunner = { mode: "on", contextMessages: 8, hasAdapter: true, consult: async () => { throw new Error("boom"); }, consultImplicit: async () => undefined, gate: async () => { throw new Error("boom"); } };
     expect(await scenario(makeGw(boom))).toEqual(TODAY);
   });
 });
@@ -703,5 +711,38 @@ describe("an owner inbound guardrail and the gate", () => {
     await flushAudits();
     const rows = await db.query<{ action: string }>(`SELECT action FROM audit_events WHERE action LIKE 'guardrail.%'`);
     expect(rows.map((r) => r.action)).toEqual(["guardrail.inbound.denied"]);
+  });
+});
+
+describe("consultGateWithSource", () => {
+  it("an implicit consult tells the model the thread is not engaged, whatever the gate mode", async () => {
+    for (const mode of ["off", "shadow", "on"] as const) {
+      const f = fakeAdapter();
+      const g = makeGw(runner(mode, f.a));
+      const args = msg(g.t.client, "can anyone help with this?", nextTs());
+      const r = await g.h.__consultGate!(args, { mentionsAgent: false, implicit: "contribute", continuation: false }, "drop");
+      expect(f.states.length).toBe(1);
+      expect(f.states[0]).toMatchObject({ engaged: false, implicit: "contribute", continuation: false, mentionsAgent: false });
+      expect(r).toEqual({ action: "run", source: "adapter" });
+    }
+  });
+
+  it("an implicit consult with no adapter is a drop from the rules source, never a run", async () => {
+    const g = makeGw(runner("on", null));
+    const args = msg(g.t.client, "can anyone help?", nextTs());
+    expect(await g.h.__consultGate!(args, { mentionsAgent: false, implicit: "contribute" }, "drop")).toMatchObject({ action: "drop", source: "rules" });
+  });
+
+  it("the mention paths report their source honestly", async () => {
+    const f = fakeAdapter();
+    const args = (g: ReturnType<typeof makeGw>) => msg(g.t.client, "<@USLAUDEBOT> can you help?", nextTs());
+    const on = makeGw(runner("on", f.a));
+    expect((await on.h.__consultGate!(args(on), { mentionsAgent: true }, "run"))?.source).toBe("adapter");
+    const rules = makeGw(runner("on", null));
+    expect((await rules.h.__consultGate!(args(rules), { mentionsAgent: true }, "run"))?.source).toBe("rules");
+    const shadow = makeGw(runner("shadow", f.a));
+    expect(await shadow.h.__consultGate!(args(shadow), { mentionsAgent: true }, "run")).toEqual({ action: "run", source: "shadow" });
+    const off = makeGw(runner("off", f.a));
+    expect(await off.h.__consultGate!(args(off), { mentionsAgent: true }, "run")).toBeUndefined();
   });
 });

@@ -18,9 +18,11 @@
 import { z } from "zod";
 import { GUARDRAIL_SLUG_RE } from "../guardrails/format";
 import { SKILL_SLUG_RE } from "../skills/loader";
+import { BOX_NAME_RE } from "../box/definition";
 import { CHANNEL_ID_RE, USER_ID_RE } from "../refs/ids";
 import { anchored, CHANNEL_REF_SRC, parseRef, SRC, USER_REF_SRC } from "../refs/parse";
 import type { RefRole } from "../refs/types";
+import { aliasIssues, ALIAS_MAX_COUNT, ALIAS_MIN_LENGTH } from "./aliases";
 import { ENV_ALLOW_MAX, ENV_DEF_NAME_RE } from "../remote/definitions/name";
 
 export { CHANNEL_ID_RE, USER_ID_RE };
@@ -35,6 +37,8 @@ export const BOUNDARY_RE = /^(?:channel:[CGD][A-Z0-9]+|trust:(?:public|trusted)|
 export const DESCRIPTION_MAX = 2000;
 /** The one `session` value there is. */
 export const SESSION_VALUES = ["channel"] as const;
+export const ENGAGE_LEVELS = ["mention", "addressed", "contribute"] as const;
+export const ENGAGE_MODES = ["shadow", "on"] as const;
 
 const NO_VALUE = "has no value: list entries, write [] for none, or remove the key for all";
 
@@ -201,6 +205,26 @@ const accessSchema = z
 
 const CHANNEL_KEY_RE = new RegExp(anchored(`${CHANNEL_REF_SRC}|${SRC.bareChannel}`));
 
+const engageEnum = <T extends readonly [string, ...string[]]>(values: T, what: string) =>
+  z.enum(values as unknown as [T[number], ...T[number][]], {
+    errorMap: (_issue, ctx) =>
+      ctx.data === null ? { message: "has no value: set it, or remove the key" } : { message: `must be ${what}` },
+  });
+
+const engageSchema = z
+  .object(
+    {
+      level: engageEnum(ENGAGE_LEVELS, "mention, addressed or contribute")
+        .describe("When the agent takes part without an @mention in this channel: mention (only when mentioned, or in a thread it is already in; the default), addressed (also when a message is in effect said to it), or contribute (also when it plausibly has something useful to add). Leave the key out for the deployment default (SLAUDE_ENGAGE_DEFAULT, itself mention unless set). Restricted channels always stay at mention. Example: addressed")
+        .optional(),
+      mode: engageEnum(ENGAGE_MODES, "shadow or on")
+        .describe("shadow decides and logs but acts exactly as mention does; on acts on the decision. Leave the key out for shadow. Example: shadow")
+        .optional(),
+    },
+    typeMessage({ other: "must be a mapping with level and mode" }),
+  )
+  .strict();
+
 const channelEntry = z
   .object(
     {
@@ -217,6 +241,7 @@ const channelEntry = z
         .boolean(typeMessage({ other: "must be true or false", null: "has no value: set it, or remove the key" }))
         .describe("true lets the agent wake in this channel on its own and speak up; false keeps it silent here. Setting it implies a channel session. Leave the key out to change nothing.")
         .optional(),
+      engage: optional(engageSchema.describe("Whether the agent takes part in this channel without an @mention, and whether that is live or only logged. Leave the key out for the deployment default at shadow.")),
     },
     typeMessage({ other: "must be a mapping" }),
   )
@@ -228,34 +253,35 @@ const proactiveSchema = z
     {
       enabled: z
         .boolean(typeMessage({ other: "must be true or false", null: "has no value: set it, or remove the key" }))
-        .describe("true turns on the summarising round and lets its posts reach the manager and people who opted in. It starts no wake: waking is per channel (channels.<ref>.proactive). Leave the key out for off.")
+        .describe("Deprecated, no effect: there is no agent-level round any more. Proactive is per channel (channels.<ref>.proactive). Remove the key.")
         .optional(),
       read: optional(
-        refList("channel").describe("Further channels the agent may read with read_channel, in any turn. Example: [slack:channel:C0EXAMPLE]"),
+        refList("channel").describe("Deprecated, no effect: read_channel reaches only channels the agent works in on its own. Remove the key."),
       ),
       watch: optional(
         z
           .array(z.string(typeMessage({ other: "must be a source name" })).regex(/^[^,#\r\n\u2028\u2029]+$/, "must be one source name, without commas, # or line breaks"), typeMessage({ other: "must be a list of source names", null: NO_VALUE }))
-          .describe("External sources the summarising round reads, by name. Example: [mail, tracker]"),
+          .describe("Deprecated, no effect: there is no summarising round to read sources. Remove the key."),
       ),
       quietHours: optional(
         z
           .string(typeMessage({ other: "must be a window such as 21:00-08:00" }))
           .regex(/^\d{1,2}:\d{2}\s*[-\u2013]\s*\d{1,2}:\d{2}$/, "must be a window such as 21:00-08:00")
-          .describe("Hours when the round does not post, local time, as HH:MM-HH:MM. A window that ends before it starts wraps midnight. Example: 21:00-08:00"),
+          .describe("Hours when the agent does not post proactively, local time, as HH:MM-HH:MM. A window that ends before it starts wraps midnight. Example: 21:00-08:00"),
       ),
       maxPerDay: optional(
         z
           .number(typeMessage({ other: "must be a whole number" }))
           .int("must be a whole number")
           .positive("must be at least 1")
-          .describe("Most proactive posts to one person per day. Example: 6"),
+          .describe("Most proactive posts to one recipient per day, unless a channel sets its own. Example: 6"),
       ),
     },
     typeMessage({ other: "must be a mapping" }),
   )
   .strict();
 
+const BOX_REF_MSG = "must be a box name (lower case letters, digits and hyphens, at most 41 characters), the directory name under boxes/";
 const ENV_REF_MSG = "must be an environment reference such as env:team-sandbox (lower case letters, digits and hyphens, at most 41 characters after env:)";
 const ENV_REF_RE = new RegExp(ENV_DEF_NAME_RE.source.replace(/^\^/, "^env:"));
 /** `env:<name>` and nothing else: an internal env reference whose name is also a valid definition name. */
@@ -298,6 +324,18 @@ export const AgentSchema = z
           .string(typeMessage({ other: "must be a string" }))
           .max(DESCRIPTION_MAX, `is longer than ${DESCRIPTION_MAX} characters`)
           .describe(`One or two lines on what the agent is for; it becomes the agent's role. At most ${DESCRIPTION_MAX} characters. Example: Handles support questions for the platform team.`),
+      ),
+      aliases: optional(
+        z
+          .array(
+            z.string(typeMessage({ other: "must be a string" })).min(ALIAS_MIN_LENGTH, `must be at least ${ALIAS_MIN_LENGTH} characters`),
+            typeMessage({ other: "must be a list of names", null: "has no value: list names, or remove the key" }),
+          )
+          .max(ALIAS_MAX_COUNT, `has more than ${ALIAS_MAX_COUNT} aliases`)
+          .superRefine((list, ctx) => {
+            for (const i of aliasIssues(list)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: i.message, ...(i.index === null ? {} : { path: [i.index] }) });
+          })
+          .describe(`Other names the agent answers to when a channel lets it join in without an @mention. Each is one word of at least ${ALIAS_MIN_LENGTH} characters, not a common word, and different from the others without regard to case; at most ${ALIAS_MAX_COUNT}. The agent's own name always counts. Example: [ana, anabot]`),
       ),
       model: optional(text("a string").describe("Model the agent runs on, provider-qualified. Leave out for the deployment default. Example: provider/model-name")),
       // A bare id is any text without a colon (an unquoted one can read as a YAML number); the typed form is checked as a user reference.
@@ -367,6 +405,12 @@ export const AgentSchema = z
           )
           .strict()
           .describe("Knowledge bases and background learning."),
+      ),
+      box: optional(
+        z
+          .string(typeMessage({ other: BOX_REF_MSG }))
+          .regex(BOX_NAME_RE, BOX_REF_MSG)
+          .describe("The box (boxes/<name>/box.yaml) this agent's sessions run in: a reviewed image plus a policy, one sandbox per session. A plain name. Leave the key out to run unboxed. It takes effect only where the deployment has boxes switched on. Example: ruby-dev"),
       ),
       environment: optional(environmentSchema.describe("Which shared environments (environments/<name>.yaml) this agent may run threads on. Leave the key out for none. Only references go here: the machine itself is defined in its own file.")),
       proactive: optional(proactiveSchema.describe("What is not about one channel: further channels to read, sources to watch, quiet hours and the post cap. Waking is set per channel under channels.")),

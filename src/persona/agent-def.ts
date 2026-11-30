@@ -12,7 +12,8 @@
 import { parse as parseYaml, YAMLParseError } from "yaml";
 import { MANDATE_LINE_MAX, subMandatesOf, type SubMandate } from "../soul/mandate-scope";
 import { env } from "../config/env";
-import { SoulDataSchema, type AccessEntry, type AccessRef, type ApproverEntry, type ChannelOverride, type ScopeMandate, type SoulData } from "../soul/data";
+import { normalizeAlias, aliasIssues } from "./aliases";
+import { SoulDataSchema, type AccessEntry, type ChannelEngage, type AccessRef, type ApproverEntry, type ChannelOverride, type ScopeMandate, type SoulData } from "../soul/data";
 import { channelOf, endsInOpenFence, isCodeFence, parseProactive, parseWindow } from "../soul/proactive";
 import { AgentSchema, BOUNDARY_RE, CHANNEL_ID_RE, DESCRIPTION_MAX, ENVIRONMENT_INLINE_MSG, USER_ID_RE, type AgentFile } from "./agent-schema";
 import { anchored, parseRef, refScheme, SRC } from "../refs/parse";
@@ -82,7 +83,7 @@ export interface CompiledAgent {
     mcp?: unknown;
     kbSources?: unknown;
     background?: unknown;
-    definition: { description?: string; skills?: string[]; guardrails?: string[]; environment?: { allow: string[]; default?: string }; soulData: SoulData };
+    definition: { description?: string; skills?: string[]; guardrails?: string[]; environment?: { allow: string[]; default?: string }; box?: string; soulData: SoulData };
   };
   warnings: string[];
 }
@@ -157,6 +158,9 @@ export function parseAgentYaml(name: string, text: string): CompiledAgent {
   const mcp = file.mcp ?? undefined;
   const skills = noRepeats("skills", file.skills ?? undefined);
   const guardrails = noRepeats("guardrails", file.guardrails ?? undefined);
+
+  // The box this agent's sessions run in, by name. Whether it exists is the sync's check.
+  const box = file.box ?? undefined;
 
   const memory = file.memory ?? {};
 
@@ -277,6 +281,9 @@ export function parseAgentYaml(name: string, text: string): CompiledAgent {
   const idList = (path: string, list: string[] | null | undefined, e: Pick<AccessEntry, "field" | "kind" | "role"> & Partial<Pick<AccessEntry, "deny" | "dmOnly">>) =>
     (list ?? []).map((v, i) => entryId(`${path}[${i}]`, v, e)).filter((id): id is string => id !== undefined);
 
+  // The schema checked the list; this adds the rule that needs the agent's own name.
+  for (const i of aliasIssues(file.aliases ?? [], name)) fail(i.index === null ? "aliases" : `aliases[${i.index}]`, i.message);
+  const channelEngage: ChannelEngage[] = [];
   const soulData = SoulDataSchema.parse({
     identity: { name, ...(description ? { role: description } : {}) },
     manager: manager ? { userId: manager } : {},
@@ -290,6 +297,7 @@ export function parseAgentYaml(name: string, text: string): CompiledAgent {
     approvalTimeoutSeconds: access.approvalTimeoutSeconds ?? 0,
     ...(global?.trim() ? { mandate: global.trim() } : {}),
     channelOverrides: [...channels.values()],
+    aliases: (file.aliases ?? []).map(normalizeAlias),
     scopeMandates: scopes,
     accessEntries,
     accessRefs,
@@ -306,12 +314,15 @@ export function parseAgentYaml(name: string, text: string): CompiledAgent {
     const channel = slackId(keyPath, key, "channel");
     if (seenChannel.has(channel)) fail(keyPath, "repeats an earlier channel");
     seenChannel.add(channel);
+    if (entry?.engage) channelEngage.push({ channel, ...(entry.engage.level ? { level: entry.engage.level } : {}), ...(entry.engage.mode ? { mode: entry.engage.mode } : {}) });
     if (authoredChannels.has(channel)) fail(keyPath, "also has a ## Channel section in soul: keep it in one place");
     let settings = "";
     if (entry?.session === "channel") settings += "\n### Session\n- Mode: channel";
     if (entry?.proactive != null) settings += `\n### Proactive\n- Enabled: ${entry.proactive ? "yes" : "no"}`;
     if (settings) channelBlocks += `\n\n## Channel <#${channel}>${settings}`;
   }
+  // Engage settings are gathered by the channel loop above, after the structure was parsed.
+  soulData.channelEngage.push(...channelEngage);
   if (channelBlocks && endsInOpenFence(soulText)) fail("soul", "ends inside an open code fence, so the channels settings would not be read");
 
   // The global `proactive` key compiles to the `## Proactive` section parseProactive reads.
@@ -319,9 +330,10 @@ export function parseAgentYaml(name: string, text: string): CompiledAgent {
   const pro = file.proactive;
   if (pro) {
     const lines: string[] = [];
-    if (pro.enabled != null) lines.push(`- Enabled: ${pro.enabled ? "yes" : "no"}`);
-    if (pro.read?.length) lines.push(`- Read: ${pro.read.map((v, i) => `<#${slackId(`proactive.read[${i}]`, v, "channel")}>`).join(", ")}`);
-    if (pro.watch?.length) lines.push(`- Watch: ${pro.watch.map((w) => w.trim()).join(", ")}`);
+    // `enabled`, `read` and `watch` are accepted for now but compile to nothing: proactive is per channel.
+    for (const key of ["enabled", "read", "watch"] as const) {
+      if (pro[key] != null) warnings.push(`persona '${name}': agent.yaml proactive.${key} has no effect, since proactive is per channel; remove it`);
+    }
     if (pro.quietHours) {
       if (!parseWindow(pro.quietHours)) fail("proactive.quietHours", "is not a valid window: hours are 0 to 23, minutes 0 to 59");
       lines.push(`- Quiet hours: ${pro.quietHours}`);
@@ -355,6 +367,7 @@ export function parseAgentYaml(name: string, text: string): CompiledAgent {
         ...(skills !== undefined ? { skills } : {}),
         ...(guardrails !== undefined ? { guardrails } : {}),
         ...(environment ? { environment } : {}),
+        ...(box !== undefined ? { box } : {}),
         soulData,
       },
     },
@@ -456,21 +469,18 @@ const clock = (m: number): string => `${String(Math.floor(m / 60)).padStart(2, "
  * section. `Wake`, `Highest` and `Cooldown` have no key (they only narrow, and
  * waking is per channel); they come back as `dropped` so the author hears of it.
  */
-export function globalProactive(soulMd: string): { proactive: Record<string, unknown>; dropped: string[] } {
+export function globalProactive(soulMd: string): { proactive: Record<string, unknown>; dropped: string[]; ignored: string[] } {
   const section = proactiveSectionLines(soulMd);
   const c = parseProactive(soulMd);
   const proactive: Record<string, unknown> = {};
   const dropped: string[] = [];
   const has = (key: string) => section.some((l) => new RegExp(`^\\s*[-*]\\s*${key}\\s*:`, "i").test(l));
-  if (has("enabled")) proactive.enabled = c.enabled;
-  if (c.read.length) proactive.read = c.read.map(slackChannelRef);
-  if (c.watch.length) proactive.watch = c.watch;
   if (c.quietHours) proactive.quietHours = `${clock(c.quietHours.start)}-${clock(c.quietHours.end)}`;
   if (has("max per day") || has("max per person per day")) proactive.maxPerDay = c.maxPerPersonPerDay;
   if (has("wake")) dropped.push("Wake");
   if (has("highest")) dropped.push("Highest");
   if (has("cooldown")) dropped.push("Cooldown");
-  return { proactive, dropped };
+  return { proactive, dropped, ignored: c.ignoredGlobal.map((k) => k[0]!.toUpperCase() + k.slice(1)) };
 }
 
 /** The lines of the first global `## Proactive` section outside a code fence. */
@@ -546,6 +556,8 @@ export interface AgentDocumentInput {
   mcp?: unknown;
   skills?: string[] | null;
   guardrails?: string[] | null;
+  /** The box this agent's sessions run in, by name (boxes/<name>/box.yaml). */
+  box?: string | null;
   kbSources?: string[] | null;
   background?: unknown;
   channels?: Record<string, ChannelSetting> | null;
@@ -605,6 +617,7 @@ export function agentDocument(i: AgentDocumentInput): Record<string, unknown> {
     ...(i.mcp != null ? { mcp: i.mcp } : {}),
     ...(i.skills != null ? { skills: i.skills } : {}),
     ...(i.guardrails?.length ? { guardrails: i.guardrails } : {}),
+    ...(i.box ? { box: i.box } : {}),
     ...(nonEmpty(memory) ? { memory } : {}),
     ...(i.proactive && nonEmpty(i.proactive) ? { proactive: i.proactive } : {}),
     ...(i.channels && nonEmpty(i.channels) ? { channels: Object.fromEntries(Object.entries(i.channels).map(([k, v]) => [slackChannelRef(k), v])) } : {}),

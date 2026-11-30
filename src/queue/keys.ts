@@ -93,6 +93,12 @@ export interface Keys {
    *  shared working directory (the agent's proactive folder) across nodes.
    *  Hashed so a path never puts `/` into the key. */
   workspaceLock(dir: string): string;
+  /** `fsepoch:<unit>` — the fencing epoch of one remote-sync unit (a workspace or a transcript dir). Incremented when a node takes the unit's lock; a flush commits only while its epoch is still the current one. */
+  fsEpoch(unit: string): string;
+  /** `fsflush:<unit>` — set while a unit's last flush failed: JSON `{node, since}`. The node named holds the newest copy. */
+  needsFlush(unit: string): string;
+  /** Short-lived mark that a node has this unit open (prepared or flushing); the bucket sweeper never deletes a unit that has one. */
+  fsInUse(unit: string): string;
   /** `lock:leader:<role>` — cron / reaper / migrate leader election. */
   leaderLock(role: string): string;
   /** `coalesce:<sessionId>` — pending-job index for message coalescing. */
@@ -104,8 +110,16 @@ export interface Keys {
   /** Durable abort flag set alongside the publish — survives a node that
    *  wasn't subscribed at publish time (checked at turn start, GETDEL). */
   abortFlag(sessionId: string): string;
+  /** Held (not released) by the gateway replica that ran this interval's bucket sweep, so one replica sweeps per interval. */
+  storageSweepLock(): string;
+  /** Pub/sub channel: reload one session on the node that runs it (a fresh query on its next turn). */
+  sessionReloadChannel(sessionId: string): string;
+  /** Durable reload flag set alongside the publish, with a TTL, for a session whose node was not subscribed (GETDEL at turn start). */
+  sessionReloadFlag(sessionId: string): string;
   /** Pub/sub channel: bust a tenant's cached runtime bundle. */
   reloadChannel(tenantId: string): string;
+  /** `skills-changed` — a runtime skill was written, retired or deleted; every process refreshes its local copy from the object store. */
+  skillsChannel(): string;
   /** Pub/sub channel: a pending gate was resolved. */
   gateChannel(pendingId: string): string;
   /** `events:<sessionId>` capped stream of serialized AgentEvents. */
@@ -149,6 +163,21 @@ export interface Keys {
   /** `label-unserved-since` hash: label → ms since which it has had waiting
    *  jobs and no live node (spec §4.7), written by the reaper leader. */
   labelUnservedSince(): string;
+  /** `box-refresh-note:<sessionId>`: set when a session is moved to a new box
+   *  image, taken (GETDEL) by the dispatch of its next turn, which then carries
+   *  the `<box-refreshed>` note once. JSON `{box, from, to, at}`, with a TTL. */
+  boxRefreshNote(sessionId: string): string;
+  /** `nodeboxes:<nodeId>`: what a live node reports about boxes on its
+   *  heartbeat, beside its capabilities and with the same TTL. JSON
+   *  `{digests, running, capacity, free}`: the image digests it holds unpacked
+   *  and, once it admits boxes, how many it runs and has room for. Absent for
+   *  a node that offers no sandbox. */
+  nodeBoxes(nodeId: string): string;
+  /** `parked:<sessionId>`: the node that holds a boxed session's parked local
+   *  copies (flushed, no sandbox). Set when the session is parked, deleted
+   *  when it resumes, is dropped or its node drains; a TTL covers a node that
+   *  dies. Dispatch prefers that node for the session's next turn. */
+  parked(sessionId: string): string;
 }
 
 export function makeKeys(prefix: string = redisPrefix()): Keys {
@@ -164,12 +193,19 @@ export function makeKeys(prefix: string = redisPrefix()): Keys {
     nodeSet: () => `${prefix}:nodeset`,
     sessionLock: (sessionId) => `${prefix}:lock:session:${sessionId}`,
     workspaceLock: (dir) => `${prefix}:lock:workspace:${createHash("sha256").update(resolve(dir)).digest("hex").slice(0, 32)}`,
+    fsEpoch: (unit) => `${prefix}:fsepoch:${unit}`,
+    needsFlush: (unit) => `${prefix}:fsflush:${unit}`,
+    fsInUse: (unit) => `${prefix}:fsinuse:${unit}`,
     leaderLock: (role) => `${prefix}:lock:leader:${role}`,
     coalesce: (sessionId) => `${prefix}:coalesce:${sessionId}`,
     coalesceLock: (sessionId) => `${prefix}:lock:coalesce:${sessionId}`,
     abortChannel: (sessionId) => `${prefix}:abort:${sessionId}`,
     abortFlag: (sessionId) => `${prefix}:abort-flag:${sessionId}`,
+    storageSweepLock: () => `${prefix}:lock:storage-sweep`,
+    sessionReloadChannel: (sessionId) => `${prefix}:session-reload:${sessionId}`,
+    sessionReloadFlag: (sessionId) => `${prefix}:session-reload-flag:${sessionId}`,
     reloadChannel: (tenantId) => `${prefix}:reload:${tenantId}`,
+    skillsChannel: () => `${prefix}:skills-changed`,
     gateChannel: (pendingId) => `${prefix}:gate:${pendingId}`,
     eventsStream: (sessionId) => `${prefix}:events:${sessionId}`,
     panelLock: (sessionId) => `${prefix}:panel:${sessionId}`,
@@ -181,5 +217,8 @@ export function makeKeys(prefix: string = redisPrefix()): Keys {
     jobMoved: (jobId) => `${prefix}:job-moved:${jobId}`,
     redispatch: (jobId) => `${prefix}:redispatch:${jobId}`,
     labelUnservedSince: () => `${prefix}:label-unserved-since`,
+    boxRefreshNote: (sessionId) => `${prefix}:box-refresh-note:${sessionId}`,
+    nodeBoxes: (nodeId) => `${prefix}:nodeboxes:${nodeId}`,
+    parked: (sessionId) => `${prefix}:parked:${sessionId}`,
   };
 }
