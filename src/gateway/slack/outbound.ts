@@ -74,8 +74,9 @@ export const PROFILES: Record<OutboundKind, Profile> = {
   ephemeral: MESSAGE,
   post_message: CHAT,
   runtime: CHAT,
-  // The wake tool converts to mrkdwn before its restraint checks; the post masks secrets.
-  proactive_post: { mrkdwn: false, soul: false, secrets: true },
+  // A proactive post is chat text like a reply: raw markdown stays for a markdown block when the flag is on
+  // (see proactiveBody), and becomes mrkdwn otherwise. The restraint checks run on this converted text.
+  proactive_post: { mrkdwn: true, soul: false, secrets: true, blocks: true },
   // Escaped and clipped by the card after this.
   proposal_preview: { mrkdwn: false, soul: false, secrets: true },
   canvas: RAW,

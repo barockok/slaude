@@ -18,7 +18,10 @@ const NOW = new Date("2026-10-26T12:00:00Z");
 const OPEN: ResolvedProactive = { enabled: true, quietHours: null, maxPerPersonPerDay: 50, cooldownHours: 0, highest: "act" };
 
 let posted: { channel: string; text: string }[];
+let postedBlocks: unknown[][];
 let throwWith: unknown;
+const FLAG = "SLAUDE_SLACK_MARKDOWN_BLOCKS";
+let savedFlag: string | undefined;
 function ctx(over: Partial<ProactivePostContext> = {}): ProactivePostContext {
   return {
     agentId: AGENT,
@@ -27,6 +30,7 @@ function ctx(over: Partial<ProactivePostContext> = {}): ProactivePostContext {
     post: async (m) => {
       if (throwWith) throw throwWith;
       posted.push({ channel: m.channel, text: m.text });
+      postedBlocks.push(m.blocks);
       return { channel: m.channel, ts: `1700000${posted.length}.000100` };
     },
     call: fakeBrain().call,
@@ -40,12 +44,17 @@ const args = (over: Partial<ProactivePostArgs> = {}): ProactivePostArgs => ({ au
 
 beforeEach(async () => {
   posted = [];
+  postedBlocks = [];
+  savedFlag = process.env[FLAG];
+  delete process.env[FLAG];
   throwWith = undefined;
   await db.run("DELETE FROM proactive_posts");
   await db.run("DELETE FROM background_slots");
 });
 afterEach(() => {
   throwWith = undefined;
+  if (savedFlag === undefined) delete process.env[FLAG];
+  else process.env[FLAG] = savedFlag;
 });
 
 describe("sendProactive", () => {
@@ -56,6 +65,44 @@ describe("sendProactive", () => {
     expect(posted).toEqual([{ channel: "C0TEAMCHAN", text: "Batch two is done." }]);
     expect(state.posts).toBe(1);
     expect(await Posts.recentFor(AGENT, "C0TEAMCHAN", 0)).toHaveLength(1);
+  });
+
+  describe("the message body", () => {
+    const TABLE = "| a | b |\n|---|---|\n| **x** | [l](https://example.com) |";
+
+    test("flag on: the raw markdown goes out as one markdown block, so a table renders", async () => {
+      process.env[FLAG] = "1";
+      const r = await sendProactive(args({ text: TABLE }), ctx(), { posts: 0 });
+      expect(r.ok).toBe(true);
+      expect(postedBlocks[0]).toEqual([{ type: "markdown", text: TABLE }]);
+      expect(posted[0]!.text).toBe(TABLE);
+    });
+
+    test("flag off: mrkdwn in a section block, as before", async () => {
+      const r = await sendProactive(args({ text: "**done** and [a link](https://example.com)" }), ctx(), { posts: 0 });
+      expect(r.ok).toBe(true);
+      expect(posted[0]!.text).toBe("*done* and <https://example.com|a link>");
+      expect(postedBlocks[0]).toEqual([{ type: "section", text: { type: "mrkdwn", text: "*done* and <https://example.com|a link>" } }]);
+    });
+
+    test("flag on, past the block limit: mrkdwn in a section block, not a markdown block", async () => {
+      process.env[FLAG] = "1";
+      const long = "**b** " + "a".repeat(3000 - 6);
+      // MAX_POST_CHARS is below the block limit, so a real post cannot reach it: prove the text path with the helper instead.
+      const { proactiveBody } = await import("../../src/proactive/post");
+      const body = proactiveBody("**b** " + "a".repeat(13_000));
+      expect(body.blocks).toEqual([{ type: "section", text: { type: "mrkdwn", text: body.text } }]);
+      expect(body.text.startsWith("*b* ")).toBe(true);
+      expect(long.length).toBe(3000);
+    });
+
+    test("flag on: a secret is still masked in the block", async () => {
+      process.env[FLAG] = "1";
+      const r = await sendProactive(args({ text: "token ghp_AbCdEf0123456789AbCdEf0123456789 leaked" }), ctx(), { posts: 0 });
+      expect(r.ok).toBe(true);
+      expect(posted[0]!.text).not.toContain("ghp_AbCd");
+      expect(JSON.stringify(postedBlocks[0])).not.toContain("ghp_AbCd");
+    });
   });
 
   test("the per-run cap refuses", async () => {
