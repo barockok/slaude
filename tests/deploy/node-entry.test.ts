@@ -57,7 +57,8 @@ describe("how a node is started", () => {
           expect(rest[i + 1]).toMatch(/^\/[a-z-]+$/);
         }
       }
-    });
+      // `kubectl kustomize` is a synchronous child process: on a loaded runner it passes the 5 s default (it has failed CI that way).
+    }, 30_000);
   }
 
   test("a manifest that names the supervisor's entry starts it under tini, never through bun run", () => {
