@@ -17,7 +17,6 @@ import { HEARTBEAT_MAX_POSTS, sendProactive, type ProactivePostContext } from ".
 import { minLevel, type Level } from "./levels";
 import { nextLocal } from "./promises";
 import { isSelfEvidence, textHash, UNCHANGED_WINDOW_MS, type Audience, type RestraintRule } from "./restraint";
-import { mdToMrkdwn } from "../gateway/slack/format";
 import { placeHome } from "./place-home";
 import { loadRules, resolveLevel } from "./rules";
 import { clampNextCheck, type WakeGateConfig } from "./wake-gate";
@@ -89,7 +88,8 @@ export async function proactivePostTool(c: WakeToolContext, a: ProactivePostTool
   if (!audience) return err("refused: destination must be \"manager\", a channel id or a user id.");
   const recipient = audience === "manager" ? managerId : d;
   if (!recipient) return err("refused: this agent has no manager.");
-  const text = mdToMrkdwn(a.text.trim());
+  // Raw markdown: sendProactive formats it (a markdown block with the flag on, mrkdwn otherwise).
+  const text = a.text.trim();
   const kind = a.kind?.trim() || "update";
   // Your own notes say nothing about whether a post repeats an earlier one: as evidence they count as none.
   const given = a.evidence?.trim() ?? "";
