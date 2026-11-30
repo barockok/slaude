@@ -52,6 +52,7 @@ import { monoPersonaSoul } from "../../voice/mono-soul";
 import { createSlackMcp, SLACK_MCP_NAME, createRuntimeMcp, RUNTIME_MCP_NAME, createConnectMcp, CONNECT_MCP_NAME, type SlackContext, parseDuration, isManagerOrApprover } from "../slack/mcp-tools";
 import { makeSlackSurfaceFactory } from "../slack/surface";
 import { setOutboundApprover, type HoldRequest } from "../slack/outbound";
+import { messageToText } from "../slack/message-text";
 import { createSurfaceMcp, SURFACE_MCP_NAME } from "./surface-mcp";
 import { humanizeToolStatus, redactSecrets } from "./status-text";
 import * as Remote from "../../db/remote";
@@ -3091,7 +3092,8 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     const channelId: string = event.channel;
     const userId: string | undefined = event.user;
     const eventTs: string = event.ts;
-    const text: string = (event.text || "").trim();
+    // Read text plus blocks/attachments; bots often put the body in a card.
+    const text: string = messageToText(event);
     const channelType: string = event.channel_type ?? "";
 
     console.log(
@@ -4770,7 +4772,8 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     // the message with the rule's message as the reply; an audit lets it on.
     {
       const persona = o.personaId || "default";
-      const v = await inboundVerdict(persona, channelId, (e.text || "").toString());
+      // The text the agent will read (card and attachment bodies too), so a deny rule cannot be bypassed by putting the words in a card.
+      const v = await inboundVerdict(persona, channelId, messageToText(e));
       if (v) o.onGuardrail?.(v);
       if (v?.action === "deny") {
         return { reason: "owner_guardrail", log: `[slack-rx] drop ch=${channelId} user=${userId} persona=${persona}: ${v.slug ? `owner guardrail ${v.slug}` : "owner guardrails unavailable"}`, reply: v.message };
@@ -4881,7 +4884,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
           selfIds: await gateSelfIds(args, o.personaId),
         };
         const gi = await buildGateInput(
-          { channel: e.channel, ts: e.ts, thread_ts: e.thread_ts, text: (e.text ?? "").toString() },
+          { channel: e.channel, ts: e.ts, thread_ts: e.thread_ts, text: messageToText(e) },
           { mentionsAgent: o.mentionsAgent, engaged, channelTrust: GATE_TRUST[channelTrustFor(e.channel, trustSoulFor(o.personaId))], contextMessages: runner.contextMessages },
           deps,
         );
@@ -5072,7 +5075,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
             channelTrust: GATE_TRUST[channelTrustFor(e.channel, trustSoulFor(personaId))],
             contextMessages: runner?.contextMessages,
           },
-          { ts: e.ts, text: String(e.text ?? ""), threadTs: req.thread, level: req.level, continuation: req.continuation },
+          { ts: e.ts, text: messageToText(e), threadTs: req.thread, level: req.level, continuation: req.continuation },
         ).catch((err) => readFailed("input", err));
       },
     };
