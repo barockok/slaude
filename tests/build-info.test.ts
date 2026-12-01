@@ -28,7 +28,7 @@ function bundleHome(files: Record<string, { body: string; exec?: boolean }>, ove
       mkdirSync(join(full, ".."), { recursive: true });
       writeFileSync(full, f.body);
       chmodSync(full, f.exec ? 0o755 : 0o644);
-      return { path, sha256: sha(f.body), mode: f.exec ? "x" : "-" };
+      return { path, sha256: sha(f.body), mode: (f.exec ? "x" : "-") as "x" | "-" };
     });
   const manifest = {
     version: 1,
