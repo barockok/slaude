@@ -1,10 +1,9 @@
 // $SLAUDE_HOME/.slaude-installed.json: what the last install put on disk, per
 // plugin and skill, as the commit it came from and a hash of the directory
 // as it was written. A later check can tell an edited directory from a pinned one.
-import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { canonicalJson } from "./resolve";
+import { canonicalJson, sha256Hex, treeHash, type TreeEntry } from "../gitops/canonical";
 
 export interface ReceiptEntry {
   sha: string;
@@ -19,35 +18,28 @@ export interface Receipt {
 
 export const RECEIPT_FILE = ".slaude-installed.json";
 
-function sha256(data: string | Uint8Array): string {
-  return createHash("sha256").update(data).digest("hex");
-}
-
-function walk(root: string, rel: string, out: string[]): void {
+function walk(root: string, rel: string, out: TreeEntry[]): void {
   for (const name of readdirSync(join(root, rel))) {
     if (name === ".git" && rel === "") continue;
     const r = rel ? `${rel}/${name}` : name;
-    if (lstatSync(join(root, r)).isDirectory()) walk(root, r, out);
-    else out.push(r);
+    const full = join(root, r);
+    const st = lstatSync(full);
+    if (st.isDirectory()) walk(root, r, out);
+    else if (st.isSymbolicLink()) out.push({ path: r, sha256: sha256Hex(`symlink:${readlinkSync(full)}`), mode: "-" });
+    else out.push({ path: r, sha256: sha256Hex(readFileSync(full)), mode: st.mode & 0o111 ? "x" : "-" });
   }
 }
 
 /**
- * `sha256:` plus the hash of one line per file, `<sha256> <mode> <path>`, sorted
- * by path. Mode is `x` (executable), `-` (plain) or `l` (a symlink, hashed by
- * its target). Dot files count, except the top-level `.git`.
+ * The tree hash of an installed directory (prefix `slaude-installed/1`). This
+ * keeps its own walker: `listFiles` skips dot files and refuses symlinks, but a
+ * plugin's `.mcp.json` is a dot file and an installed tree may link. A symlink
+ * is hashed by its target. The top-level `.git` is skipped.
  */
 export function installedTreeHash(dir: string): string {
-  const files: string[] = [];
-  walk(dir, "", files);
-  files.sort();
-  const lines = files.map((f) => {
-    const full = join(dir, f);
-    const st = lstatSync(full);
-    if (st.isSymbolicLink()) return `${sha256(readlinkSync(full))} l ${f}\n`;
-    return `${sha256(readFileSync(full))} ${st.mode & 0o111 ? "x" : "-"} ${f}\n`;
-  });
-  return "sha256:" + sha256("slaude-installed/1\n" + lines.join(""));
+  const entries: TreeEntry[] = [];
+  walk(dir, "", entries);
+  return treeHash("slaude-installed/1", entries);
 }
 
 export function readReceipt(home: string): Receipt {
