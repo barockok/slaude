@@ -37,7 +37,7 @@ describe("checkDiskPersonas", () => {
 
   test("a SOUL.md with no agent.yaml stops, naming the persona and the command", () => {
     put("SOUL.md", "# old");
-    expect(() => checkDiskPersonas(home)).toThrow(/'default'.*personas migrate/s);
+    expect(() => checkDiskPersonas(home)).toThrow(/'default'.*slaude personas migrate/s);
     expect(existsSync(join(home, "agent.yaml"))).toBe(false);
   });
 
