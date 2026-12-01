@@ -97,6 +97,10 @@ switch (sub) {
     entry = "src/cli/validate.ts";
     rest = argv.slice(1);
     break;
+  case "check":
+    entry = "src/cli/check.ts";
+    rest = argv.slice(1);
+    break;
   case "lock":
     entry = "src/cli/lock.ts";
     rest = argv.slice(1);
@@ -117,6 +121,7 @@ switch (sub) {
         "  slaude personas migrate|render|export ...  convert, render or export persona definitions (same as bun run personas)",
         "  slaude install [--update] [--frozen] [--check]  install the dependencies declared in slaude.json (same as bun run install-deps)",
         "  slaude validate       check every agent.yaml under $SLAUDE_HOME (same as bun run validate-soul)",
+        "  slaude check <repo> [--stage <s>] [--json]  check an agents repository offline, every stage or one",
         "  slaude guardrails import <dir> [--prune] [--dry-run] [--repair]  store GUARDRAIL.md folders as owner guardrails",
         "  slaude box check <dir>  validate every boxes/<name>/box.yaml of a deploy repository",
         "  slaude domain reconcile [--dry-run] [--json]  backfill and repair users, bindings and boundaries",
