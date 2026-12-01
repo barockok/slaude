@@ -735,6 +735,8 @@ export const env = {
   threadHeadDeadlineMs: () => intAtLeastOne("SLAUDE_THREAD_HEAD_DEADLINE_MS", 1500),
   /** Directory for the guardrail signing key and high-water mark (`SLAUDE_GUARDRAIL_STATE_DIR`; empty means `$SLAUDE_HOME/guardrails`). */
   guardrailStateDir: () => (process.env.SLAUDE_GUARDRAIL_STATE_DIR ?? "").trim(),
+  /** Whether a mono boot imports the bundle's guardrails (`SLAUDE_BUNDLE_GUARDRAILS`; default on, `off` skips it). */
+  bundleGuardrails: (): boolean => (process.env.SLAUDE_BUNDLE_GUARDRAILS ?? "").trim().toLowerCase() !== "off",
   /** Most always-loaded owner guardrail prose per agent (`SLAUDE_GUARDRAIL_PROSE_MAX`, characters, default 4000). */
   guardrailProseMax: () => intAtLeastOne("SLAUDE_GUARDRAIL_PROSE_MAX", 4000),
   /** How long an inbound guardrail's reply stays quiet for the same person in the same thread (`SLAUDE_GUARDRAIL_REPLY_QUIET_SECS`, default 600). */
