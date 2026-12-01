@@ -12,22 +12,22 @@ One repository tree holds everything a team needs to run its agents: the agent d
 
 Either way, what a person reviews is what runs. Shared text and stage differences are resolved once, at bundle time, so the runtime, the gateway and the console only ever see one flat `agent.yaml`.
 
-> **Status of the commands on this page.** Each command carries a status note.
-> *Available* means it is on `main` and behaves as written. *In review* means
-> the pull request is open and not merged, so the command does not exist in a
-> release yet. *Planned* means nothing is built yet. Do not script against a
-> command that is not marked available.
+> **Status of the commands on this page.** Everything described here is on
+> `main` and behaves as written, with one exception: box digests in the stage
+> lock and `slaude bundle --box-digests` are **in review** (an open pull
+> request), so no release has them and you must not script against them. The
+> stage lock's `boxes` map exists but stays empty until that change lands.
 >
 > | Command or feature | Status |
 > |---|---|
-> | `slaude personas`, `slaude install`, `slaude validate`, `slaude lock`, `install --frozen` | Available |
-> | `soulInclude` fragments, stage patches (library, run by `slaude bundle`) | Available |
-> | Build info on `/healthz` and `slaude_build_info`, `SLAUDE_DEFAULT_PERSONA`, `SLAUDE_GUARDRAIL_STATE_DIR`, boot guardrail import | Available |
+> | `slaude personas`, `install`, `validate`, `lock`, `install --frozen` | Available |
+> | `slaude check`, `slaude bundle` (disk and sync stages, `--record`, `--verify-lock`), `slaude promote`, `slaude status`, `slaude init`, CI templates | Available |
+> | `soulInclude` fragments and stage patches | Available |
+> | Build info on `/healthz` and `slaude_build_info`, `SLAUDE_RUNTIME_IMAGE`, `SLAUDE_BUNDLE_VERIFY`, `SLAUDE_DEFAULT_PERSONA`, `SLAUDE_GUARDRAIL_STATE_DIR`, boot guardrail import | Available |
 > | `model`, `mcp`, `runsOn` and a `userToken` placeholder in an on-disk `agent.yaml` | Available |
-> | `slaude check` | Available |
-> | `slaude bundle` | Available (`--record` and `--verify-lock`: in review, #285) |
-> | `slaude promote`, `slaude status`, `slaude init`, CI templates | Planned |
-> | Sync-mode bundle, rollback to an older revision, box rules in `check`, box digests in the stage lock, plugin drift in `status` | Planned |
+> | Box rules in `check`, box stage patches, plugin drift in `status` | Available |
+> | Rollback to an older revision in sync mode (`SLAUDE_DEPLOY_ALLOW_OLDER`) | Available |
+> | Box digests in the stage lock, `slaude bundle --box-digests` | In review |
 
 ## Vocabulary
 
@@ -49,7 +49,7 @@ guardrails/<slug>/GUARDRAIL.md           authored
 environments/<name>.yaml                 authored: shared ssh machines (sync mode only)
 boxes/<name>/box.yaml                    authored (sync mode, stages that enable boxes)
 boxes/<name>/Dockerfile                  authored, when the box builds its image from the repository
-boxes/<name>/stages/<stage>.yaml         authored: a strict merge patch over box.yaml (planned)
+boxes/<name>/stages/<stage>.yaml         authored: a strict merge patch over box.yaml
 machines/<label>/slaude.json             authored: plugins, skills, knowledge sources
 machines/<label>/mcp.json                authored: stdio MCP servers of that machine
 machines/<label>/slaude.lock             generated, committed
@@ -84,7 +84,7 @@ Stage keys:
 | `minBoxTier` | `gvisor`, `bwrap` or `none`, only with `boxes: true`: the weakest sandbox tier a box of this stage may ask for. |
 | `promotesFrom` | Another stage whose lock this stage takes in a promotion. A cycle is refused. |
 
-The file's JSON Schema is published at `https://barockok.github.io/slaude/schemas/layout.schema.json`. A repository without `slaude.yaml` is refused with `no slaude.yaml in <repo>; run slaude init`. `slaude init` is planned (see the status table), so until it lands you write the file by hand.
+The file's JSON Schema is published at `https://barockok.github.io/slaude/schemas/layout.schema.json`. A repository without `slaude.yaml` is refused with `no slaude.yaml in <repo>; run slaude init`; see [Starting a repository](#starting-a-repository-slaude-init).
 
 ## An agent definition
 
@@ -106,7 +106,7 @@ soulInclude: [conduct, escalation]
 
 Each name matches `^[a-z0-9][a-z0-9-]{0,40}$` and maps to `fragments/<name>.md`. At bundle time the resolved soul is the authored soul with trailing whitespace removed, then, for each name in the listed order, a blank line and the fragment. The `soulInclude` key is removed from the output, so what runs has no trace of it. A fragment is plain text: no nesting, at most 65,536 bytes, not empty, and it must not end inside an open code fence. A missing fragment, a name listed twice and an empty fragment are errors that name the persona and the fragment; a fragment no persona includes is a warning.
 
-Status: the resolver is available on `main` and runs when `slaude bundle` runs. `slaude bundle` is available.
+The resolver runs in `slaude check` and `slaude bundle`.
 
 ### Differences per stage: stage patches
 
@@ -124,53 +124,61 @@ Status: the resolver is available on `main` and runs when `slaude bundle` runs. 
 
 Any other key, including `mandate.global`, is an error that names the persona, the stage file and the key. A patch file that names no stage of `slaude.yaml` is refused. Shared environments are a gateway feature: a disk stage refuses them with a clear message instead of dropping them.
 
-Status: the patch resolver is available on `main` and runs when `slaude bundle` runs.
+The patch resolver runs in `slaude check` and `slaude bundle`.
 
 ## Machines and locks
 
 A mono process is one machine. `machines/<label>/slaude.json` declares the plugins, skills and knowledge sources that machine runs, and `machines/<label>/mcp.json` its stdio MCP servers. This matches [Plugins on nodes](plugins.md): plugins are installed when the image is built, and boot only checks.
 
-`slaude lock <repo> [--machine <label>] [--update [<id>]] [--check]` resolves each plugin and skill ref to a commit SHA and writes `machines/<label>/slaude.lock` (version 2). It installs nothing. Without `--update` an entry the lock already pins is kept, and `--check` writes nothing and exits 1 when the lock does not satisfy the manifest. `slaude install --frozen` then checks out each locked commit, verifies `git rev-parse HEAD` and exits 3 on any difference. A version 1 lock keeps the old behaviour with a warning. Knowledge sources are content, not code: each carries an explicit `track: <ref>` that is recorded but not frozen. The full text is in [Plugins on nodes](plugins.md). Status: available.
+`slaude lock <repo> [--machine <label>] [--update [<id>]] [--check]` resolves each plugin and skill ref to a commit SHA and writes `machines/<label>/slaude.lock` (version 2). It installs nothing. Without `--update` an entry the lock already pins is kept, and `--check` writes nothing and exits 1 when the lock does not satisfy the manifest. `slaude install --frozen` then checks out each locked commit, verifies `git rev-parse HEAD` and exits 3 on any difference. A version 1 lock keeps the old behaviour with a warning. Knowledge sources are content, not code: each carries an explicit `track: <ref>` that is recorded but not frozen. The full text is in [Plugins on nodes](plugins.md).
 
 ## Guardrails
 
 `guardrails/<slug>/GUARDRAIL.md` folders are authored in the tree and copied into the bundle as written. In disk mode a mono boot imports the bundle's `guardrails/` folder when `$SLAUDE_HOME/.bundle.json` and the folder both exist. The bundle is the whole set: a `file` guardrail it lacks, such as one imported by hand, is pruned, and `git` and console guardrails are never touched. A failure stops the boot, and an unchanged set writes nothing. `SLAUDE_BUNDLE_GUARDRAILS=off` skips the import.
 
-Runtime state (the signing key and the high-water mark) must stay outside the source folder, because a baked or read-only home cannot hold it. Set `SLAUDE_GUARDRAIL_STATE_DIR` to a writable directory on the state volume, or set `SLAUDE_MASTER_KEY`, which writes no key file at all and is the simplest default for a single process. See [Guardrails](../reference/guardrails.md) for the details. Status: available.
+Runtime state (the signing key and the high-water mark) must stay outside the source folder, because a baked or read-only home cannot hold it. Set `SLAUDE_GUARDRAIL_STATE_DIR` to a writable directory on the state volume, or set `SLAUDE_MASTER_KEY`, which writes no key file at all and is the simplest default for a single process. See [Guardrails](../reference/guardrails.md) for the details.
 
 ## Boxes in the tree
 
-Boxes belong to sync-mode stages: the gateway stores and signs them and nodes run them. `slaude.yaml` says per stage whether boxes are enabled (`boxes: true`). The rules the gate will apply to such a stage are:
+Boxes belong to sync-mode stages: the gateway stores and signs them and nodes run them. `slaude.yaml` says per stage whether boxes are enabled (`boxes: true`). For such a stage `slaude check` applies these rules, each reported as an error that names the file:
 
-- `check` runs `slaude box check` on every box and `personas render --no-push`, and refuses a persona that names a box that does not exist, a box whose `tier` is weaker than the stage's `minBoxTier`, and a `box.yaml` with a secret-shaped value.
-- Digests are pinned, never tags. The stage lock records the digest of every box image, so a promotion carries the same image from one stage to the next.
-- A stage-only patch `boxes/<name>/stages/<stage>.yaml` may change `egress`, `env`, `resources` and `refresh`, never the image.
-- `refresh.force` and its note are authored in `box.yaml`, so moving running sessions to a new image is a commit, not a console action.
-- A stage that does not enable boxes carries none: `bundle` refuses a persona that names a box, with a clear message.
+- A persona that names a box must find it: `boxes/<name>/box.yaml` has to exist. The one exception is the box named `default`, which the gateway's image may carry; then it is a warning.
+- A stage that does not enable boxes carries none: a persona that names a box is an error there, and a stage that enables boxes but has no `boxes/` folder is an error.
+- Every box passes the same checks as `slaude box check` (schema and image rules, including the refusal of a secret-shaped value).
+- With `minBoxTier` set, a box whose `tier` is weaker than that is an error (`box 'x': tier bwrap is weaker than stage 'prod' allows (minBoxTier gvisor)`).
+- A box stage patch that names no stage of `slaude.yaml`, or that sets a key it may not, is an error.
 
-Status: planned. Today `slaude box check <dir>` and `slaude personas render . --no-push` exist and are how you gate boxes in CI, as [Boxes](boxes.md#the-gitops-flow) describes. The box rules in `check`, box stage patches and box digests in the stage lock are not built yet.
+A stage patch `boxes/<name>/stages/<stage>.yaml` is a strict merge patch over `box.yaml`. It may set only `egress`, `env`, `resources` and `refresh`, never what a box is (`image`, `tier`, `mcp`, `durable`). `env` merges by variable name (`null` removes one); the other three keys replace the whole value (`null` drops back to the default). The merged text goes through the normal box parser, so a patch cannot produce a box the gateway would refuse. `slaude bundle` writes each box as its stage runs it, with the patch applied and no `stages/` folder, so the payload carries the patched box. `refresh.force` and its note are authored in `box.yaml` or a patch, so moving running sessions to a new image is a commit and not a console action.
+
+A sync bundle of a stage that enables boxes resolves image digests through the registry in `SLAUDE_BOX_REGISTRY`. `slaude bundle --check` reads box files only and touches no registry, `--no-push` builds missing images without pushing them (the payload then holds stand-in digests, is for a dry run and must not be deployed; bundle prints a warning), and the default builds and pushes what the registry lacks.
+
+Status: available, except for digests in the stage lock. Recording the digest of every box image in `stages/<stage>.lock`, so that a promotion carries the same image from one stage to the next, and `slaude bundle --box-digests` are **in review** and not on `main`. Today the lock's `boxes` map is written empty and `promote` copies it as it finds it. [Boxes](boxes.md#the-gitops-flow) describes how to gate boxes in CI.
 
 ## The toolchain
 
-| Command | What it does | Status |
-|---|---|---|
-| `slaude personas render`, `export`, `migrate` | Render the sync payload, export a deployment, convert a SOUL.md persona | Available |
-| `slaude install [--update] [--frozen] [--check]` | Install the dependencies a machine declares | Available |
-| `slaude lock <repo>` | Pin plugin and skill refs to commit SHAs | Available |
-| `slaude validate` | Check every `agent.yaml` under `$SLAUDE_HOME` | Available |
-| `slaude guardrails import`, `slaude box check` | Store guardrails, validate boxes | Available |
-| `slaude check <repo>` | One offline gate over the whole tree: schema, compile, fragments, stage patches, guardrail parse, lock satisfaction and a secret-shape scan | Available |
-| `slaude bundle <repo> --stage <s>` | Resolve fragments and stage patches, validate, and write the hashed output to `.slaude/out/<stage>/` | Available |
-| `slaude promote <from> <to> [--verify <url>]` | Write the next stage's lock from the earlier one | Planned |
-| `slaude status [--url <base>]` | Compare a live process with its stage lock | Planned |
-| `slaude init` | Scaffold `slaude.yaml` and a first stage | Planned |
-| CI templates for GitHub Actions and Bitbucket Pipelines | `check`, `bundle`, deliver | Planned |
+Every command below is available. Exit codes follow one convention across the new commands: 0 ok, 1 a check failed or a mismatch was found, 2 usage or unreadable input, 3 network or git failure (commands that use neither never return 3).
 
-`slaude personas`, `install` and `validate` are subcommands of the `slaude` launcher in the released image, so a pipeline runs them without a source checkout. Exit codes follow one convention across the new commands: 0 ok, 1 a check failed or a mismatch was found, 2 usage or unreadable input, 3 network or git failure.
+| Command | What it does |
+|---|---|
+| `slaude personas render`, `export`, `migrate` | Render the sync payload, export a deployment, convert a SOUL.md persona. |
+| `slaude install [--update] [--frozen] [--check]` | Install the dependencies a machine declares. `--frozen` checks out each commit of a version 2 lock, verifies it and exits 3 on any difference. |
+| `slaude lock <repo> [--machine <label>] [--update [<id>]] [--check]` | Pin plugin and skill refs to commit SHAs (version 2 lock). Exit 3 on a git failure. |
+| `slaude validate` | Check every `agent.yaml` under `$SLAUDE_HOME`. |
+| `slaude guardrails import`, `slaude box check` | Store guardrails, validate boxes. |
+| `slaude init <dir> [--mode disk\|sync] [--stages uat,prod] [--ci github\|bitbucket\|none]` | Scaffold an agents repository. Exit 2 on a bad argument or a directory that already holds a `slaude.yaml`. |
+| `slaude check <repo> [--stage <s>] [--json]` | One offline gate over every stage (or one): layout, fragments, stage patches, the agent schema and soul fields, shared environments on a disk stage, box rules, guardrail parse, the machine manifest and its lock, MCP files and a secret-shape scan. Errors fail it (exit 1), warnings do not. It needs no secret, home or network. |
+| `slaude bundle <repo> --stage <s> [--out <dir>] [--commit <sha>] [--json]` | Resolve the stage and write the hashed output (default `.slaude/out/<stage>/`). Exit 1 when a check fails. |
+| `slaude bundle ... --record --commit <sha> [--runtime <image@sha256:...>]` | Also write `stages/<stage>.lock`. Refused (exit 2) for a stage that has `promotesFrom`, and without `--commit`. |
+| `slaude bundle ... --verify-lock` | Exit 1 unless the computed bundle hash equals `stages/<stage>.lock`. Cannot be combined with `--record`. |
+| `slaude bundle ... --check`, `--no-push`, `--committed-at <iso>` | Sync stages only (see [the bundle](#the-bundle)). |
+| `slaude promote <from> <to> [<repo>] [--dry-run] [--verify <url>]` | Write the next stage's lock from the earlier one. `<repo>` defaults to `.`. Exit 1 when refused, 3 when the `--verify` url cannot be read. |
+| `slaude status [<repo>] [--stage <s>] (--url <base> \| --home <dir>) [--strict] [--json]` | Compare a live process with its stage lock. Exit 1 on a mismatch or plugin drift, 2 on usage or a missing lock, 3 when the process is unreachable or its answer is not a build report. |
+
+CI templates for GitHub Actions and Bitbucket Pipelines are written by `slaude init` (see [Starting a repository](#starting-a-repository-slaude-init)).
+
+`slaude personas`, `install` and `validate` are subcommands of the `slaude` launcher in the released image, so a pipeline runs them without a source checkout.
 
 ## The bundle
-
-Status: available on `main` for disk stages. Sync stages and boxes are planned. This section describes the design the command implements.
 
 `slaude bundle <repo> --stage <s>` resolves the tree for one stage and writes a deterministic directory with a content hash. In disk mode the output (`.slaude/out/<stage>/`) is a `$SLAUDE_HOME` overlay:
 
@@ -183,49 +191,76 @@ slaude.json  slaude.lock           from machines/<machine>/
 .mcp.json                          from machines/<machine>/mcp.json
 ```
 
-Each generated `agent.yaml` begins with a comment saying which source and stage it came from and not to edit it. `.bundle.json` records the stage, the mode, the bundle `hash`, a stage-independent `source` hash, the commit, the slaude version, the machine, the lock hash and the file list. Two hashes matter:
+Each generated `agent.yaml` begins with a comment saying which source and stage it came from and not to edit it. Before it finishes, bundle reads its own output back the way the runtime would and fails if a persona misses a required field. `--out` refuses a non-empty directory that is not a bundle.
 
-- `hash` says what runs: it covers every output file except `.bundle.json`.
-- `source` says what was reviewed and is the same for every stage: it covers `slaude.yaml`, `personas/`, `fragments/`, `guardrails/`, `environments/`, `boxes/` and `machines/`. Generated `stages/*.lock` files are not in it.
+In sync mode the output holds `personas/<name>/agent.yaml`, `guardrails/`, `environments/` and, when the stage enables boxes, `boxes/` as the stage runs them, plus `payload.json`, the body of a `/deploy` request. The payload's `revision` is `--commit`, which a sync stage requires, and its `committedAt` is `--committed-at` (ISO 8601; default now). Give the commit's own time, because `committedAt` is what orders deploys. `payload.json` is not in the file list, because it carries the commit time and the resolved image digests, which are not part of what was reviewed. `--check` and `--no-push` cannot be combined, and all three flags are refused for a disk stage.
 
-The output is reproducible: no timestamp, canonical JSON and a byte-order file sort, so the same tree and stage give the same hash on any machine.
+### `.bundle.json`
+
+Canonical JSON, no timestamp, version 1. The fields are:
+
+| Field | Meaning |
+|---|---|
+| `version` | Always `1`. |
+| `stage`, `mode` | The stage name and `disk` or `sync`. |
+| `hash` | What runs: `sha256:` plus a hash covering every output file except `.bundle.json`. |
+| `source` | What was reviewed, the same for every stage: `slaude.yaml`, `personas/`, `fragments/`, `guardrails/`, `environments/`, `boxes/` and `machines/`. Generated `stages/*.lock` files are not in it. |
+| `commit` | The 40 hex commit, or `null` when `--commit` was not given (disk only). |
+| `slaude` | The slaude version that built it. |
+| `machine` | The machine label, `null` for a sync stage. |
+| `defaultPersona` | The persona that is the default, or `null`. |
+| `lock` | Hash of `machines/<machine>/slaude.lock`, or `null`. |
+| `personas`, `guardrails` | Sorted persona names and guardrail slugs. |
+| `files` | One entry per file: `path`, `sha256` and `mode` (`x` for executable, `-` otherwise). |
+
+The output is reproducible: canonical JSON and a byte-order file sort, so the same tree and stage give the same hash on any machine.
 
 ### What a running process reports
 
-This part is available on `main`. `/healthz` keeps its three keys and gains a `build` object with `version`, `image` (from `SLAUDE_RUNTIME_IMAGE`, which the pipeline sets), `stage`, `bundle`, `bundle_verified`, `source`, `commit`, `lock` and `revision`. Every field except `version` is null when the thing it names is absent, so a home never built by `slaude bundle` reports only the version. `/metrics` gains the gauge `slaude_build_info{version,bundle,lock} 1` with the first 12 hex characters of each hash, or `none`. `SLAUDE_BUNDLE_VERIFY` is `report` (default), `enforce` or `off`: at boot the listed files are recomputed against `.bundle.json`, and `enforce` refuses to start on a mismatch.
+`/healthz` keeps its three keys and gains a `build` object with `version`, `image` (from `SLAUDE_RUNTIME_IMAGE`, which the pipeline sets), `stage`, `bundle`, `bundle_verified`, `source`, `commit`, `lock` and `revision`. Every field except `version` is null when the thing it names is absent, so a home never built by `slaude bundle` reports only the version. `/metrics` gains the gauge `slaude_build_info{version,bundle,lock} 1` with the first 12 hex characters of each hash, or `none`. `SLAUDE_BUNDLE_VERIFY` is `report` (default), `enforce` or `off`: at boot the listed files are recomputed against `.bundle.json`, and `enforce` refuses to start on a mismatch.
 
 ## The stage lock
 
-Status: written by `slaude bundle --record` and `slaude promote` (in review, #285). The file format below is the design.
-
-`stages/<stage>.lock` records what a stage runs, as a digest and not a tag. A tag is a packaging detail of your pipeline and does not exist in sync mode.
+`stages/<stage>.lock` records what a stage runs, as a digest and not a tag. A tag is a packaging detail of your pipeline and does not exist in sync mode. It is written only by `slaude bundle --record` (for a stage with no `promotesFrom`) and `slaude promote`. Canonical JSON, version 1:
 
 ```json
 { "version": 1, "stage": "uat", "mode": "disk", "commit": "<40 hex>",
   "source": "sha256:...", "bundle": "sha256:...", "lock": "sha256:... or null",
   "runtime": { "version": "0.46.0", "image": "registry.example/slaude@sha256:... or null" },
-  "boxes": { "ruby-dev": "registry.example/boxes/ruby-dev@sha256:..." },
+  "boxes": {},
   "promotedFrom": null }
 ```
+
+| Field | Meaning |
+|---|---|
+| `stage`, `mode` | As in `.bundle.json`. |
+| `commit` | The commit the stage was recorded from (required, 40 hex). |
+| `source` | The stage-independent source hash. |
+| `bundle` | The bundle hash (`.bundle.json` `hash`). |
+| `lock` | Hash of the machine's `slaude.lock`, or `null`. |
+| `runtime.version` | The slaude version that recorded it. |
+| `runtime.image` | The `--runtime <image@sha256:...>` the pipeline passed, or `null`. |
+| `boxes` | Box name to `repository@sha256:...`. Empty until box digests land (in review). |
+| `promotedFrom` | `null`, or `{ "stage": ..., "bundle": ... }` for the stage a promotion came from. |
 
 Because git holds the lock, git says what is running per stage, and reverting a commit that changed a lock is a complete record of a rollback.
 
 ## Promotion
 
-Status: planned. `slaude promote` is not built yet; this describes the design.
+`slaude promote uat prod [<repo>]` writes `stages/prod.lock` from `stages/uat.lock` and prints the `git add` line (it does not run git). It refuses (exit 1) unless the stage `prod` declares `promotesFrom: uat` (a usage error, exit 2), unless `stages/uat.lock` exists, and unless the working tree's `source` hash equals the one UAT ran, so prod can take only what an earlier stage ran. The message names the commit to check out. It builds the target stage's bundle to compute its hash, and writes the earlier lock's `commit`, `source`, `runtime` and `boxes` unchanged with the new bundle hash and `promotedFrom`. Equality is on the stage-independent `source` (which covers the machine's plugin lock, so a different lock is a different source) and not on the bundle hash, because a stage with patches legitimately has a different one. `--dry-run` writes nothing and prints what it would record.
 
-`slaude promote uat prod` writes `stages/prod.lock` from `stages/uat.lock` and prints the `git add` line (it does not run git). It refuses unless the stage `prod` declares `promotesFrom: uat`, unless `stages/uat.lock` exists, and unless the working tree's `source` hash equals the one UAT ran, so prod can take only what an earlier stage ran. Equality is on `source`, the runtime, the box digests and, when both stages use the same machine, the plugin lock. It is not on the bundle hash, because a stage with patches legitimately has a different one. With `--verify <url>` it also asks the live earlier stage on `/healthz` and refuses unless the reported bundle, version and lock equal that stage's own lock.
+With `--verify <url>` it first asks the live earlier stage on `/healthz` and refuses unless that process equals the earlier stage's own lock (the same comparison as `slaude status`). An unreachable url is exit 3, whatever the tree says.
 
 ## Drift
 
-Status: planned. `slaude status` is not built yet. What exists today is the report it will read.
+`slaude status [<repo>] --stage <s> --url <base>` reads `<base>/healthz` and compares its `build` object with `stages/<s>.lock`; `--home <dir>` reads the home's `.bundle.json` and `slaude.lock` instead. The stage defaults to the one the process reports. It compares the version always, the image when both sides report one (`--strict` also fails when either is missing), the bundle hash (for a sync stage, the gateway's revision against the lock's commit), the plugin lock, and, for a disk stage, the source and commit when the process reports them. With `--home` it also checks each plugin and skill of the home's `slaude.lock` against the install receipt, reporting each as `ok`, `missing`, `modified` (another commit, or a directory that changed since install) or `unlocked` (installed but not in the lock). Any non-ok result is exit 1. `--json` prints the same result as JSON. A stage with no lock is exit 2, and the message says to run `bundle --record` first.
 
-`slaude status` compares a live process's reported build info with its stage lock and exits non-zero on a mismatch. For a mono process it also compares the installed plugins and skills with `slaude.lock`, reporting each as ok, missing, modified or unlocked. For a box stage it compares the digests the gateway holds with those in the lock; `slaude box digests --in-use` already lists them. Today you can read `/healthz` yourself and compare `build.bundle` and `build.version` with the stage lock by hand.
+For a box stage, the digests the gateway holds are listed by `slaude box digests --in-use`; comparing them with the lock follows the box digest change (in review).
 
 ## Rollback
 
-- **Disk mode:** revert the commit that changed the stage lock, rebuild the bundle and image, and deliver again. Status: this follows from the design and needs `slaude bundle` (in review).
-- **Sync mode:** the gateway refuses a sync whose `committedAt` is older than the live revision (409). Accepting a pinned older revision is planned: an explicit switch on the gateway, a flag on the request and an audit row. Until then, make a new commit that restores the older content and sync that. Status: planned.
+- **Disk mode:** revert the commit that changed `stages/<stage>.lock`, rebuild the bundle with `slaude bundle ... --verify-lock` (it fails unless the tree matches the reverted lock), build the image, and deliver again. `slaude status` then confirms the process runs what the lock says.
+- **Sync mode:** a gateway refuses a sync whose `committedAt` is older than the live revision (409), which is the right default. To go back on purpose, build the older commit's payload (`slaude bundle <repo> --stage <s> --commit <older sha> --committed-at <that commit's time>`) and deliver it with two switches both on: `SLAUDE_DEPLOY_ALLOW_OLDER=on` on the gateway (default off) and `?allowOlder=1` on the request. With only one of them the refusal is unchanged. An accepted step back writes the audit row `persona.sync.rollback` (both revisions) in the same transaction as the change, and the live revision then reads as the older one. Turn the switch off again afterwards. The full procedure is in the [Rollback runbook](rollback.md#pinning-an-older-revision-in-sync-mode).
 
 Image and release rollback are covered in the [Rollback runbook](rollback.md).
 
@@ -292,15 +327,32 @@ would let its name fall through to the default persona. A `SOUL.md` with no
 unaffected: its personas come from the database), and the message names
 `personas migrate`. A fresh home gets a starter `agent.yaml`.
 
+## Starting a repository: `slaude init`
+
+```sh
+slaude init agents --mode disk --stages uat,prod --ci github
+```
+
+It writes `slaude.yaml`, a starter persona that includes a shared conduct fragment, `fragments/conduct.md`, a machine with its lock (disk mode only, `machines/main/`), `stages/README.md` with the first steps, a `.gitignore` line for bundle output and a CI file (`.github/workflows/agents.yml`, a Bitbucket Pipelines file, or none). It refuses a directory that already has a `slaude.yaml`, never overwrites a file, and takes `--mode disk` and `--stages uat,prod` as defaults. The starter persona leaves its manager and mandate for you, so `slaude check` fails until you fill them in. The CI file runs from a slaude image pinned to the release that wrote it (pin it to the digest you have tested): `check`, `bundle --verify-lock` for every stage, a deliver job per stage, a `status` drift gate after delivery and a manual `promote` job per later stage.
+
+The first steps, as `stages/README.md` lists them: fill in the persona and run `slaude check`; record the first stage once with `slaude bundle . --stage uat --record --commit <sha>` and commit `stages/uat.lock`; from then on the pipeline verifies the lock; later stages take theirs with `slaude promote`.
+
 ## Adopting it in an existing deploy repository
 
-1. **Restructure to the tree.** Add `slaude.yaml`, move agents to `personas/<name>/agent.yaml`, guardrails to `guardrails/`, plugin manifests to `machines/<label>/`. An adopter that already has `boxes/` keeps it.
+1. **Restructure to the tree.** Add `slaude.yaml` (or start from `slaude init` in a scratch directory and copy it), move agents to `personas/<name>/agent.yaml`, guardrails to `guardrails/`, plugin manifests to `machines/<label>/`. An adopter that already has `boxes/` keeps it.
 2. **Convert any SOUL.md-only agent.** Run `slaude personas migrate <name|default>` against a copy (use `--out <dir>` to write into the repository). It turns a SOUL.md persona into an `agent.yaml`, writes inherited access into the file, and compares the compiled result before writing. Details are under [An agent.yaml on disk](#an-agentyaml-on-disk).
 3. **Replace copied conduct text** with a fragment in `fragments/` and a `soulInclude` entry, so it stops drifting between agents.
 4. **Pin plugins.** Run `slaude lock <repo>` for each machine and commit the version 2 lock. Add `track: <ref>` to knowledge sources.
-5. **Move the pipeline** to `check`, `bundle`, build, `promote`. Until `check` and `bundle` are merged, keep `personas render --check`, `slaude box check` and your current build.
+5. **Move the pipeline** to `check`, `bundle --verify-lock`, build, `promote`, `status`. Record each first stage once with `bundle --record`.
 6. **Stop the habits this replaces:** copying conduct text between agents, tags that exist only as pipeline parameters, `main` refs for plugin code, installing unpinned tools at image build, stage-specific URLs in a shared `mcp.json`, and running forks without an exit date.
 
 ## Not verified
 
-The gateway's stale-revision rule and whether it can roll back to an older revision, whether a merge patch over `access` is safe for approver lists in every case, how a mono process on Postgres behaves with panel-managed personas next to a bundle (a bundle in the home of a managed tenant is not read for personas), and whether shared environments work in mono at all (the gate refuses them for a disk stage, so nothing depends on it).
+Whether a merge patch over `access` is safe for approver lists in every case (lists are replaced whole, so a stage that lists approvers lists all of them), how a mono process on Postgres behaves with panel-managed personas next to a bundle (a bundle in the home of a managed tenant is not read for personas), and whether shared environments work in mono at all (the gate refuses them for a disk stage, so nothing depends on it).
+
+## Known limits
+
+- Box digests in the stage lock and `--box-digests` are in review (see the status table).
+- A `${PERSONA_*}` placeholder does not expand in the `mcp` of an on-disk `agent.yaml`: it stays as written, because those variables belong to the gateway.
+- The gateway runtime bundle for a persona that came from disk still ignores the file's `mcp` and `model`; they apply to a mono process reading the file.
+- `provider` stays refused in an on-disk `agent.yaml`.
