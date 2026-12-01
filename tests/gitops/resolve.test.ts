@@ -92,3 +92,14 @@ describe("resolveStage", () => {
     expect(resolveStage(dir, readLayout(dir), "uat").personas).toEqual([]);
   });
 });
+
+describe("resolveStage: boxes", () => {
+  test("a boxes stage carries the patched boxes; others and the opt-out carry none", () => {
+    const dir = copyFixture("agents-repo-sync");
+    const layout = readLayout(dir);
+    expect(resolveStage(dir, layout, "prod").boxes.map((b) => [b.name, b.patched])).toEqual([["ruby-dev", true]]);
+    expect(resolveStage(dir, layout, "prod", { boxes: false }).boxes).toEqual([]);
+    const disk = copyFixture("agents-repo");
+    expect(resolveStage(disk, readLayout(disk), "uat").boxes).toEqual([]);
+  });
+});
