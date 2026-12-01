@@ -74,7 +74,7 @@ export function stagesReadme(mode: InitMode, stages: string[]): string {
     "7. To roll back, revert the commit that changed the lock, then deliver again.",
   );
   if (mode === "disk") lines.push("", "A disk stage's bundle is a complete `$SLAUDE_HOME`; bake it into the image or copy it to the host that runs the stage.");
-  else lines.push("", "A sync stage is delivered to a gateway as `payload.json`. This needs a slaude release that has the sync-stage bundle (`slaude bundle --commit` and `--committed-at` for a sync stage); until then `bundle` answers exit 2 for a sync stage.");
+  else lines.push("", "A sync stage is delivered to a gateway as `payload.json`: `slaude bundle --commit <sha>` writes it, with the resolved tree, into the `--out` folder.");
   return lines.join("\n") + "\n";
 }
 
@@ -87,7 +87,7 @@ export function gitignoreText(existing: string): string {
 
 const bundleCmd = (stage: string): string => `slaude bundle . --stage ${stage} --out .slaude/out/${stage} --verify-lock`;
 const upper = (stage: string): string => stage.toUpperCase().replace(/-/g, "_");
-const SYNC_NOTE = "# Sync-stage delivery needs a slaude release that has the sync-stage bundle (--commit, --committed-at, payload.json in --out).";
+const SYNC_NOTE = "# Sync-stage delivery: slaude bundle --commit <sha> writes payload.json into --out (--committed-at orders deploys).";
 
 function syncCurl(stage: string, tokenVar: string, urlVar: string): string[] {
   return [
