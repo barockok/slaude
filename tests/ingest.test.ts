@@ -138,6 +138,45 @@ describe("ingest", () => {
     expect(lock.version).toBe(1);
   });
 
+  test("leaves a version 2 lock byte-identical but still ingests", async () => {
+    writeFileSync(join(SLAUDE_HOME, "slaude.json"), JSON.stringify({
+      slaude_knowledge: { label: "wiki", git: "https://example.com/wiki.git", ref: "main" },
+    }));
+    const v2 = JSON.stringify({ version: 2, manifest_sha256: "a".repeat(64), marketplaces: {}, skills: {}, knowledge: {} }, null, 2) + "\n";
+    writeFileSync(join(SLAUDE_HOME, "slaude.lock"), v2);
+    const kbDir = join(paths.knowledge, "wiki");
+    mkdirSync(kbDir, { recursive: true });
+    writeFileSync(join(kbDir, "README.md"), "# wiki\n");
+    const pushMock = mock(async () => ({ sha: "f".repeat(40) }));
+    const r = await ingest.run({
+      triggeredBy: "U123",
+      _runSubQuery: mock(async () => ({ turns: 1, pages_changed: 1 })),
+      _pushWiki: pushMock,
+    });
+    expect(r.ok).toBe(true);
+    expect(pushMock).toHaveBeenCalledTimes(1);
+    expect(readFileSync(join(SLAUDE_HOME, "slaude.lock"), "utf8")).toBe(v2);
+  });
+
+  test("a version 1 lock gets its wiki_sha recorded", async () => {
+    writeFileSync(join(SLAUDE_HOME, "slaude.json"), JSON.stringify({
+      slaude_knowledge: { label: "wiki", git: "https://example.com/wiki.git", ref: "main" },
+    }));
+    writeFileSync(join(SLAUDE_HOME, "slaude.lock"), JSON.stringify({ version: 1, generated_at: "2020-01-01T00:00:00.000Z", marketplaces: {}, skills: {}, knowledge: {} }));
+    const kbDir = join(paths.knowledge, "wiki");
+    mkdirSync(kbDir, { recursive: true });
+    writeFileSync(join(kbDir, "README.md"), "# wiki\n");
+    const r = await ingest.run({
+      triggeredBy: "U123",
+      _runSubQuery: mock(async () => ({ turns: 1, pages_changed: 1 })),
+      _pushWiki: mock(async () => ({ sha: "e".repeat(40) })),
+    });
+    expect(r.ok).toBe(true);
+    const lock = JSON.parse(readFileSync(join(SLAUDE_HOME, "slaude.lock"), "utf8"));
+    expect(lock.version).toBe(1);
+    expect(lock.slaude_knowledge.wiki_sha).toBe("e".repeat(40));
+  });
+
   test("defaultRunSubQuery counts turns and page changes", async () => {
     const { defaultRunSubQuery } = await import("../src/knowledge/ingest");
     const kbDir = join(paths.knowledge, "wiki");

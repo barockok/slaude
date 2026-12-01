@@ -27,6 +27,7 @@ import { discoverSkills } from "./loader";
 import { loadKbs, clearKbCache } from "../knowledge/loader";
 import { env } from "../config/env";
 import { SAFE_GIT, gitEnv } from "../config/safe-git";
+import { isV2Lock } from "../config/lockfile-version";
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
 const ok = (text: string): ToolResult => ({ content: [{ type: "text", text }] });
@@ -179,6 +180,9 @@ export function pushKbRaw(
 export async function syncManifest(): Promise<ToolResult> {
   const manifestPath = join(SLAUDE_HOME, "slaude.json");
   const lockPath = join(SLAUDE_HOME, "slaude.lock");
+  // A version 2 lock is written only by `slaude lock`: this sync still does its
+  // work and updates slaude.json, but records nothing in that lock.
+  const lockIsV2 = isV2Lock(lockPath);
 
   let manifest: Manifest;
   try {
@@ -261,10 +265,12 @@ export async function syncManifest(): Promise<ToolResult> {
   }
 
   if (newSkills.length === 0 && newKbs.length === 0) {
-    lock.generated_at = new Date().toISOString();
-    const lockTmp = lockPath + ".tmp";
-    writeFileSync(lockTmp, JSON.stringify(lock, null, 2) + "\n", "utf8");
-    renameSync(lockTmp, lockPath);
+    if (!lockIsV2) {
+      lock.generated_at = new Date().toISOString();
+      const lockTmp = lockPath + ".tmp";
+      writeFileSync(lockTmp, JSON.stringify(lock, null, 2) + "\n", "utf8");
+      renameSync(lockTmp, lockPath);
+    }
     return ok(JSON.stringify({ synced_skills: [], synced_kbs: [], pulled_kbs: pulledKbs, synced_raw: syncedRaw, warnings, skills_in_git: false }));
   }
   let skillsInGit = false;
@@ -315,11 +321,13 @@ export async function syncManifest(): Promise<ToolResult> {
 
   lock.generated_at = new Date().toISOString();
   const manifestTmp = manifestPath + ".tmp";
-  const lockTmp = lockPath + ".tmp";
   writeFileSync(manifestTmp, JSON.stringify(manifest, null, 2) + "\n", "utf8");
-  writeFileSync(lockTmp, JSON.stringify(lock, null, 2) + "\n", "utf8");
   renameSync(manifestTmp, manifestPath);
-  renameSync(lockTmp, lockPath);
+  if (!lockIsV2) {
+    const lockTmp = lockPath + ".tmp";
+    writeFileSync(lockTmp, JSON.stringify(lock, null, 2) + "\n", "utf8");
+    renameSync(lockTmp, lockPath);
+  }
 
   return ok(JSON.stringify({
     synced_skills: newSkills.map((s) => s.slug),
