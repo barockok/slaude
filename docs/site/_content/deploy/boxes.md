@@ -178,7 +178,7 @@ that `box: default` and `SLAUDE_BOX_DEFAULT=default` work with no
 ## The GitOps flow
 
 Boxes change only through the deploy repository, the same way personas do
-([Personas as code](personas-as-code.md)).
+([Personas as code](personas-as-code.md), and the tree in [Agents as code](agents-as-code.md#boxes-in-the-tree), where the gate, pinned digests in the stage lock and promotion of box images are planned).
 
 1. **A pull request** edits `boxes/<name>/box.yaml` or its Dockerfile. CI
    runs `slaude box check .` (the schema and the image rules) and
