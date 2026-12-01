@@ -1,5 +1,6 @@
 import { db } from "./db/schema";
 import { metrics } from "./metrics";
+import { getBuildInfo } from "./build-info";
 
 export type HealthDeps = {
   /** Number of currently live SDK sessions. */
@@ -75,6 +76,7 @@ export function healthRoutes(deps: HealthDeps, startedAt = Date.now()) {
         status: "ok",
         uptime_ms: Date.now() - startedAt,
         sessions_live: deps.liveSessions(),
+        build: getBuildInfo(),
       });
     }
     if (url.pathname === "/metrics") {

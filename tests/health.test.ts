@@ -109,3 +109,20 @@ describe("/brain-import mount by role", () => {
     for (const role of ["worker", "", "Gateway", "future-role"]) expect(await hit(role)).toBeNull();
   });
 });
+
+describe("/healthz build info", () => {
+  test("keeps the old keys and adds build", async () => {
+    const { __resetBuildInfoForTests } = await import("../src/build-info");
+    __resetBuildInfoForTests();
+    const routes = healthRoutes({ liveSessions: () => 3 });
+    const res = await routes(new Request("http://x/healthz"));
+    const body = (await res!.json()) as any;
+    expect(body.status).toBe("ok");
+    expect(body.sessions_live).toBe(3);
+    expect(typeof body.uptime_ms).toBe("number");
+    expect(body.build.version).toBeString();
+    expect(Object.keys(body.build).sort()).toEqual(
+      ["bundle", "bundle_verified", "commit", "image", "lock", "revision", "source", "stage", "version"],
+    );
+  });
+});
