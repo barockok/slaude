@@ -44,6 +44,19 @@ describe("slaude bundle (spawned)", () => {
     expect((await runSlaude(["bundle", repo, "--stage", "prod", "--out", join(tmp(), "x")])).code).toBe(2);
   });
 
+  test("a sync stage records and verifies its stage lock like a disk stage (mode sync, bundle = tree hash)", async () => {
+    const repo = copyFixture("agents-repo-sync");
+    rmSync(join(repo, "boxes/ruby-dev/stages"), { recursive: true });
+    const commit = "f".repeat(40);
+    const base = ["bundle", repo, "--stage", "prod", "--commit", commit, "--check"];
+    expect((await runSlaude([...base, "--out", join(tmp(), "a"), "--verify-lock"])).code).toBe(1);
+    const rec = await runSlaude([...base, "--out", join(tmp(), "b"), "--record", "--json"]);
+    expect(rec.code).toBe(0);
+    const lock = JSON.parse(readFileSync(join(repo, "stages/prod.lock"), "utf8"));
+    expect(lock).toMatchObject({ stage: "prod", mode: "sync", commit, bundle: JSON.parse(rec.stdout).hash });
+    expect((await runSlaude([...base, "--out", join(tmp(), "c"), "--verify-lock"])).code).toBe(0);
+  });
+
   test("no slaude.yaml, no stage and an unknown stage exit 2", async () => {
     expect((await runSlaude(["bundle", tmp(), "--stage", "uat"])).code).toBe(2);
     expect((await runSlaude(["bundle", copyFixture("agents-repo")])).code).toBe(2);
