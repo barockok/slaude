@@ -3,7 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { paths } from "../../src/config/home";
+import { loadExternalMcp, sessionExternalMcp } from "../../src/gateway/core/external-mcp";
 import {
+  managedPersonaModel,
   __resetPersonaRegistry,
   __setPersonaStateLoader,
   getPersonaRegistry,
@@ -171,5 +173,118 @@ describe("the default persona with $SLAUDE_HOME/agent.yaml", () => {
     expect(getPersonaRegistry().defaultPersona).toBeUndefined();
     expect(managedPersonaDefinition(undefined)).toBeNull();
     expect(compiledSoulFor("default")).toBeNull();
+  });
+});
+
+describe("model, mcp and userToken in a file on disk", () => {
+  const withMcp = (extra = "") => `name: ana\nslackUserId: slack:user:U0ANA\nsoul: x\n${extra}`;
+  const MCP = "mcp:\n  mcpServers:\n    wiki: { type: http, url: \"https://wiki.example/mcp\", headers: { authorization: \"Bearer ${ANA_WIKI_TOKEN}\" } }\n";
+  let saved: string | undefined;
+  beforeEach(() => { saved = process.env.ANA_WIKI_TOKEN; process.env.ANA_WIKI_TOKEN = "wiki-secret-seam"; });
+  afterEach(() => {
+    if (saved === undefined) delete process.env.ANA_WIKI_TOKEN; else process.env.ANA_WIKI_TOKEN = saved;
+    delete process.env.PERSONA_ANA_XOXP;
+  });
+
+  test("the file's model reaches managedPersonaModel; without one it stays undefined", () => {
+    put(join(root, "personas/ana/agent.yaml"), withMcp("model: provider/m\n"));
+    put(join(root, "personas/bob/agent.yaml"), "name: bob\nslackUserId: slack:user:U0BOB\nsoul: x\n");
+    const r = loadPersonaRegistry();
+    expect(managedPersonaModel("ana", r)).toBe("provider/m");
+    expect(managedPersonaModel("bob", r)).toBeUndefined();
+    expect(managedPersonaModel(undefined, r)).toBeUndefined();
+  });
+
+  test("the default file's model reaches managedPersonaModel", () => {
+    put(join(root, "agent.yaml"), "name: default\nsoul: x\nmodel: provider/d\n");
+    const r = loadPersonaRegistry();
+    expect(managedPersonaModel(undefined, r)).toBe("provider/d");
+    expect(managedPersonaModel("default", r)).toBe("provider/d");
+  });
+
+  test("mcp in the file is what loadExternalMcp returns, placeholders expanded", async () => {
+    put(join(root, "personas/ana/agent.yaml"), withMcp(MCP));
+    await refreshPersonaState("default");
+    const m = loadExternalMcp("ana");
+    expect(Object.keys(m.servers)).toEqual(["wiki"]);
+    expect((m.servers.wiki as { headers: Record<string, string> }).headers.authorization).toBe("Bearer wiki-secret-seam");
+    // expanding never mutates the snapshot
+    expect(JSON.stringify(getPersonaRegistry().lookupByName("ana")!.mcp)).toContain("${ANA_WIKI_TOKEN}");
+  });
+
+  test("without mcp in the file, mcp.json is read as before", async () => {
+    put(join(root, "personas/ana/agent.yaml"), withMcp());
+    put(join(root, "personas/ana/mcp.json"), JSON.stringify({ mcpServers: { old: { type: "http", url: "https://old.example" } } }));
+    await refreshPersonaState("default");
+    expect(Object.keys(loadExternalMcp("ana").servers)).toEqual(["old"]);
+    expect(loadExternalMcp("nobody").servers).toEqual({});
+  });
+
+  test("a file with mcp beside mcp.json stops the load", () => {
+    put(join(root, "personas/ana/agent.yaml"), withMcp(MCP));
+    put(join(root, "personas/ana/mcp.json"), "{}");
+    expect(() => loadPersonaRegistry()).toThrow(/cannot sit beside mcp\.json/);
+  });
+
+  test("the default persona's mcp merges with the machine .mcp.json", async () => {
+    put(join(root, ".mcp.json"), JSON.stringify({ mcpServers: { machine: { type: "http", url: "https://m.example" } }, privateServices: ["machine"] }));
+    put(join(root, "agent.yaml"), "name: default\nsoul: x\n" + MCP);
+    await refreshPersonaState("default");
+    const global = loadExternalMcp();
+    const merged = sessionExternalMcp(undefined, global);
+    expect(Object.keys(merged.servers).sort()).toEqual(["machine", "wiki"]);
+    expect(merged.privateServices).toEqual(["machine"]);
+    expect((merged.servers.wiki as { headers: Record<string, string> }).headers.authorization).toBe("Bearer wiki-secret-seam");
+  });
+
+  test("the default persona's mcp alone works with no .mcp.json", async () => {
+    put(join(root, "agent.yaml"), "name: default\nsoul: x\n" + MCP);
+    await refreshPersonaState("default");
+    expect(Object.keys(sessionExternalMcp(undefined, loadExternalMcp()).servers)).toEqual(["wiki"]);
+  });
+
+  test("a server in both the file and .mcp.json stops the load", () => {
+    put(join(root, ".mcp.json"), JSON.stringify({ mcpServers: { wiki: { type: "http", url: "https://m.example" } } }));
+    put(join(root, "agent.yaml"), "name: default\nsoul: x\n" + MCP);
+    expect(() => loadPersonaRegistry()).toThrow("persona 'default': agent.yaml mcp server 'wiki' is also in .mcp.json; a server may be defined in one place only");
+  });
+
+  test("an unreadable .mcp.json is not this check's business", async () => {
+    put(join(root, ".mcp.json"), "{ not json");
+    put(join(root, "agent.yaml"), "name: default\nsoul: x\n" + MCP);
+    await refreshPersonaState("default");
+    expect(Object.keys(sessionExternalMcp(undefined, loadExternalMcp()).servers)).toEqual(["wiki"]);
+  });
+
+  test("a userToken placeholder builds the persona's own client", () => {
+    process.env.PERSONA_ANA_XOXP = "tok-seam";
+    put(join(root, "personas/ana/agent.yaml"), withMcp('userToken: "${PERSONA_ANA_XOXP}"\n'));
+    const p = loadPersonaRegistry().lookupByName("ana")!;
+    expect(p.outClient).not.toBeNull();
+    expect(p.config.userToken).toBe("tok-seam");
+  });
+
+  test("an unset variable stops the load and names it", () => {
+    put(join(root, "personas/ana/agent.yaml"), withMcp('userToken: "${PERSONA_ANA_XOXP}"\n'));
+    expect(() => loadPersonaRegistry()).toThrow(/PERSONA_ANA_XOXP is not set/);
+  });
+
+  test("userToken in both agent.yaml and config.json is refused", () => {
+    process.env.PERSONA_ANA_XOXP = "tok-seam";
+    put(join(root, "personas/ana/agent.yaml"), withMcp('userToken: "${PERSONA_ANA_XOXP}"\n'));
+    put(join(root, "personas/ana/config.json"), JSON.stringify({ userToken: "other-seam" }));
+    expect(() => loadPersonaRegistry()).toThrow("persona 'ana': userToken is set in both agent.yaml and config.json; keep it in one place");
+  });
+
+  test("a runsOn warning is printed and nothing else changes", () => {
+    const warn = console.warn;
+    const seen: string[] = [];
+    console.warn = (m: string) => { seen.push(m); };
+    try {
+      put(join(root, "personas/ana/agent.yaml"), withMcp("runsOn: finance\n"));
+      const p = loadPersonaRegistry().lookupByName("ana")!;
+      expect(p.runsOn).toBeUndefined();
+    } finally { console.warn = warn; }
+    expect(seen).toContain("[persona] persona 'ana': agent.yaml runsOn is ignored for a persona on disk");
   });
 });
