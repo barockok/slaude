@@ -14,7 +14,10 @@ import { readGuardrailDir } from "../guardrails/files";
 import { parseGuardrail } from "../guardrails/format";
 import { manifestSha256, normalizeManifest, unsatisfiedEntries } from "../install/resolve";
 import { parseAgentYaml } from "../persona/agent-def";
-import { isSecretShaped } from "../box/definition";
+import { BUILTIN_BOX_NAME } from "../box/builtin";
+import { isSecretShaped, parseBoxYaml } from "../box/definition";
+import { tierSatisfies } from "../box/policy";
+import { BoxPatchError, resolveBoxes } from "./box-patch";
 import { validateSoul } from "../soul/validate";
 import { listFiles } from "./canonical";
 import { LAYOUT_FILE, readLayout, type Layout, type Stage } from "./layout";
@@ -71,7 +74,7 @@ function checkStage(repo: string, layout: Layout, stage: Stage): StageReport {
 
   let resolved: ResolvedStage | undefined;
   try {
-    resolved = resolveStage(repo, layout, stage.name);
+    resolved = resolveStage(repo, layout, stage.name, { boxes: false });
     for (const w of resolved.warnings) warn("resolve", "fragments", w);
   } catch (e) {
     const who = /persona '([^']+)'/.exec(message(e))?.[1];
@@ -96,6 +99,10 @@ function checkStage(repo: string, layout: Layout, stage: Stage): StageReport {
     }
     const box = compiled.spec.definition.box;
     if (box && !stage.boxes) error("box", file, `stage '${stage.name}' does not enable boxes, but persona '${p.name}' names box '${box}'`);
+    if (box && stage.boxes && existsSync(join(repo, "boxes")) && !existsSync(join(repo, "boxes", box, "box.yaml"))) {
+      if (box === BUILTIN_BOX_NAME) warn("box", file, `persona '${p.name}' names box '${box}', which this repository does not define: it is the box built into the gateway's image, if that image carries one`);
+      else error("box", file, `persona '${p.name}': box names '${box}', but this repository has no boxes/${box}/box.yaml`);
+    }
   }
 
   if (stage.defaultPersona && resolved && !resolved.personas.some((p) => p.name === stage.defaultPersona)) {
@@ -112,6 +119,7 @@ function checkStage(repo: string, layout: Layout, stage: Stage): StageReport {
     } catch (e) {
       error("box", "boxes", message(e));
     }
+    checkBoxPatches(repo, layout, stage, error);
   }
   checkGuardrails(repo, error, warn);
   if (stage.machine) checkMachine(repo, stage.machine, error, warn);
@@ -120,6 +128,28 @@ function checkStage(repo: string, layout: Layout, stage: Stage): StageReport {
 }
 
 type Emit = (code: string, path: string, msg: string) => void;
+
+/** The stage patches of every box, then the tier rule on each box as this stage runs it. */
+function checkBoxPatches(repo: string, layout: Layout, stage: Stage, error: Emit): void {
+  let boxes: ReturnType<typeof resolveBoxes>;
+  try {
+    boxes = resolveBoxes(repo, layout.stages.map((s) => s.name), stage.name);
+  } catch (e) {
+    return error("box", e instanceof BoxPatchError ? e.path : "boxes", message(e));
+  }
+  if (!stage.minBoxTier) return;
+  for (const b of boxes) {
+    let tier;
+    try {
+      tier = parseBoxYaml(b.name, b.yaml).policy.tier;
+    } catch {
+      continue; // a box that does not parse is reported by box check
+    }
+    if (!tierSatisfies(tier, stage.minBoxTier)) {
+      error("box", `boxes/${b.name}/box.yaml`, `box '${b.name}': tier ${tier} is weaker than stage '${stage.name}' allows (minBoxTier ${stage.minBoxTier})`);
+    }
+  }
+}
 
 function checkGuardrails(repo: string, error: Emit, warn: Emit): void {
   if (!existsSync(join(repo, "guardrails"))) return;

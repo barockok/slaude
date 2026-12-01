@@ -294,3 +294,89 @@ describe("formatReport", () => {
     expect(formatReport(checkRepo(dir))).toContain("error layout slaude.yaml: ");
   });
 });
+
+describe("checkRepo: boxes under the gate", () => {
+  const sync = () => copyFixture("agents-repo-sync");
+  const boxErrors = (dir: string) => checkRepo(dir).stages[0]!.errors.filter((e) => e.code === "box");
+  const setStage = (dir: string, line: string) => writeFileSync(join(dir, "slaude.yaml"), `version: 1\nstages:\n  - ${line}\n`);
+
+  test("the fixture box passes, patch included", () => {
+    expect(boxErrors(sync())).toEqual([]);
+  });
+
+  test("a persona naming a box that does not exist", () => {
+    const dir = sync();
+    edit(dir, "personas/default/agent.yaml", (t) => t.replace("box: ruby-dev", "box: nope"));
+    const [e] = boxErrors(dir);
+    expect(e!.path).toBe("personas/default/agent.yaml");
+    expect(e!.message).toBe("persona 'default': box names 'nope', but this repository has no boxes/nope/box.yaml");
+  });
+
+  test("the built-in box name is a warning, not an error", () => {
+    const dir = sync();
+    edit(dir, "personas/default/agent.yaml", (t) => t.replace("box: ruby-dev", "box: default"));
+    const s = checkRepo(dir).stages[0]!;
+    expect(s.errors.filter((e) => e.code === "box")).toEqual([]);
+    expect(s.warnings.find((w) => w.code === "box")!.message).toContain("built into the gateway's image");
+  });
+
+  test("a box weaker than the stage allows", () => {
+    const dir = sync();
+    edit(dir, "boxes/ruby-dev/box.yaml", (t) => t.replace("tier: gvisor", "tier: bwrap"));
+    const [e] = boxErrors(dir);
+    expect(e!.path).toBe("boxes/ruby-dev/box.yaml");
+    expect(e!.message).toBe("box 'ruby-dev': tier bwrap is weaker than stage 'prod' allows (minBoxTier gvisor)");
+  });
+
+  test("a stage with no minBoxTier accepts any tier", () => {
+    const dir = sync();
+    setStage(dir, "{ name: prod, mode: sync, boxes: true }");
+    edit(dir, "boxes/ruby-dev/box.yaml", (t) => t.replace("tier: gvisor", "tier: none"));
+    expect(boxErrors(dir)).toEqual([]);
+  });
+
+  test("a secret-shaped value in box.yaml", () => {
+    const dir = sync();
+    edit(dir, "boxes/ruby-dev/box.yaml", (t) => t + "env:\n  TOKEN: ghp_abcdefghijklmnopqrstuvwxyz0123456789\n");
+    const s = checkRepo(dir).stages[0]!;
+    expect(s.errors.some((e) => e.code === "box" && e.path === "boxes")).toBe(true);
+    expect(s.errors.some((e) => e.code === "secret" && e.path === "boxes/ruby-dev/box.yaml")).toBe(true);
+  });
+
+  test("a bad stage patch names the file", () => {
+    const dir = sync();
+    writeFileSync(join(dir, "boxes/ruby-dev/stages/prod.yaml"), "tier: none\n");
+    const [e] = boxErrors(dir);
+    expect(e!.path).toBe("boxes/ruby-dev/stages/prod.yaml");
+    expect(e!.message).toBe("box 'ruby-dev': stages/prod.yaml key 'tier' is not a stage key; a box stage patch may set only egress, env, resources, refresh");
+  });
+
+  test("a patch that breaks the box schema after the merge", () => {
+    const dir = sync();
+    writeFileSync(join(dir, "boxes/ruby-dev/stages/prod.yaml"), "egress:\n  allow: [not a host]\n");
+    expect(boxErrors(dir)[0]!.message).toContain("box 'ruby-dev' (stage prod):");
+  });
+
+  test("a patch file that names no stage", () => {
+    const dir = sync();
+    writeFileSync(join(dir, "boxes/ruby-dev/stages/qa.yaml"), "env: {}\n");
+    const [e] = boxErrors(dir);
+    expect(e!.path).toBe("boxes/ruby-dev");
+    expect(e!.message).toContain("names no stage");
+  });
+
+  test("a disabled stage refuses a persona naming a box", () => {
+    const dir = sync();
+    setStage(dir, "{ name: prod, mode: sync }");
+    const [e] = boxErrors(dir);
+    expect(e!.message).toBe("stage 'prod' does not enable boxes, but persona 'default' names box 'ruby-dev'");
+    expect(e!.path).toBe("personas/default/agent.yaml");
+  });
+
+  test("a box that does not parse is reported once, by box check", () => {
+    const dir = sync();
+    rmSync(join(dir, "boxes/ruby-dev/stages"), { recursive: true });
+    writeFileSync(join(dir, "boxes/ruby-dev/box.yaml"), "name: ruby-dev\nbogus: 1\n");
+    expect(boxErrors(dir).map((e) => e.path)).toEqual(["boxes"]);
+  });
+});
