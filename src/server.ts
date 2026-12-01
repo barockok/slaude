@@ -22,6 +22,7 @@ import { brainEnabled, brainEngineConfig, closeBrain } from "./knowledge/brain";
 import { brainMode } from "./knowledge/brain-config";
 import * as SoulOverrides from "./db/soul-overrides";
 import { flushAudits } from "./audit/emit";
+import { initBuildInfo } from "./build-info";
 import { bootProviderSecretResolver } from "./gateway/core/provider-secrets";
 import { setProviderSecretResolver } from "./gateway/api/tenants";
 
@@ -78,6 +79,12 @@ async function main() {
   // the start rather than being ignored (src/persona/boot.ts).
   const stopRegistryRevalidation = await bootPersonaState(env.role(), db.dialect);
   const registry = getPersonaRegistry();
+  // Build identity for /healthz and /metrics. SLAUDE_BUNDLE_VERIFY=enforce
+  // throws here, before anything is served, when the bundle files drifted.
+  const build = initBuildInfo({ managed: registry.isManaged() });
+  console.log(
+    `[build] version ${build.version}${build.bundle ? ` bundle ${build.bundle.slice(0, 19)} verified=${build.bundle_verified}` : " (no bundle)"}`,
+  );
   if (registry.isMultiPersonaMode()) {
     console.log(`[persona] multi-persona mode: ${registry.list().map((p) => p.name).join(", ")}`);
   }

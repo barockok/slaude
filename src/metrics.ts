@@ -196,6 +196,7 @@ export const metrics = new Registry(parseLabels(process.env.SLAUDE_METRICS_LABEL
 
 // Pre-declared metric handles so callers don't have to remember names.
 export const m = {
+  buildInfo: metrics.gauge("slaude_build_info", "Build identity of this process: always 1, the labels carry version, bundle and lock (12 hex characters or none)."),
   sessionsLive: metrics.gauge("slaude_sessions_live", "Number of live SDK sessions in this process."),
   decisionRequestsTotal: metrics.counter("slaude_decision_requests_total", "Decision-adapter requests, labeled by adapter and outcome (ok|timeout|error)."),
   gateDecisionsTotal: metrics.counter("slaude_gate_decisions_total", "Decision-gate decisions, labeled by action (run|record|record_doubt|drop), source (adapter|rules) and mode (shadow|on)."),

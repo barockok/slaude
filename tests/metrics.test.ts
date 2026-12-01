@@ -110,3 +110,13 @@ describe("slaude_queue_depth help text", () => {
     for (const state of ["waiting", "delayed", "prioritized"]) expect(help).toContain(state);
   });
 });
+
+describe("slaude_build_info", () => {
+  test("is a gauge exposed with version, bundle and lock labels", async () => {
+    const { m, metrics } = await import("../src/metrics");
+    m.buildInfo.set(1, { version: "1.2.3", bundle: "abcdef012345", lock: "none" });
+    const out = metrics.render();
+    expect(out).toContain("# TYPE slaude_build_info gauge");
+    expect(out).toContain(`slaude_build_info{bundle="abcdef012345",lock="none",version="1.2.3"} 1`);
+  });
+});
