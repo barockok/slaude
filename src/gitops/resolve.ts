@@ -9,6 +9,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parse, stringify } from "yaml";
 import { PERSONA_NAME_RE } from "../persona/sync/payload";
+import { resolveBoxes, type ResolvedBox } from "./box-patch";
 import { includeFragments, readFragments, unusedFragmentWarnings } from "./fragments";
 import type { Layout } from "./layout";
 import { stagePatchedYaml } from "./stage-patch";
@@ -23,10 +24,13 @@ export interface ResolvedPersona {
 
 export interface ResolvedStage {
   personas: ResolvedPersona[];
+  /** The boxes as this stage runs them (stage patches applied). Empty unless the stage enables boxes. */
+  boxes: ResolvedBox[];
   warnings: string[];
 }
 
-export function resolveStage(repo: string, layout: Layout, stage: string): ResolvedStage {
+/** `boxes: false` leaves box resolution to the caller (`check` reports a bad box patch itself). */
+export function resolveStage(repo: string, layout: Layout, stage: string, opts: { boxes?: boolean } = {}): ResolvedStage {
   if (!layout.stages.some((s) => s.name === stage)) {
     throw new Error(`stage '${stage}' is not in slaude.yaml (stages: ${layout.stages.map((s) => s.name).join(", ")})`);
   }
@@ -61,5 +65,7 @@ export function resolveStage(repo: string, layout: Layout, stage: string): Resol
     agentYaml = stagePatchedYaml({ dir, persona: name, stage, stages: layout.stages.map((s) => s.name), authored: agentYaml }) ?? agentYaml;
     return { name, agentYaml, included };
   });
-  return { personas, warnings: unusedFragmentWarnings(fragments, usedFragments) };
+  const enabled = layout.stages.find((s) => s.name === stage)!.boxes && opts.boxes !== false;
+  const boxes = enabled ? resolveBoxes(repo, layout.stages.map((s) => s.name), stage) : [];
+  return { personas, boxes, warnings: unusedFragmentWarnings(fragments, usedFragments) };
 }
