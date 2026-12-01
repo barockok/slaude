@@ -206,6 +206,9 @@ function sameAsNodeToken(token: string, name: string): boolean {
 /** Test helper: let the same-as-node-token warning fire again. */
 export function __resetDeployTokenWarnings() { warnedSameAsNode.clear(); }
 
+/** The persona name rule, the same as `PERSONA_NAME_RE` in persona/sync/payload.ts (a test holds them equal; that module cannot be imported here). */
+const DEFAULT_PERSONA_NAME_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
+
 export const env = {
   voice: {
     enabled: (): boolean => {
@@ -574,6 +577,19 @@ export const env = {
    * default; set it only to pin a specific tier-allowed model.
    */
   model: () => opt("SLAUDE_MODEL"),
+  /**
+   * `SLAUDE_DEFAULT_PERSONA`: the name of the directory under `personas/` that
+   * holds the default persona's agent.yaml, so the directory and the file's
+   * `name:` agree with the persona's name in both modes. Unset (or `default`):
+   * the default persona is `$SLAUDE_HOME/agent.yaml`, as before. The persona's
+   * internal id stays `default` either way. An invalid name is an error.
+   */
+  defaultPersona: (): string | undefined => {
+    const v = (opt("SLAUDE_DEFAULT_PERSONA") ?? "").trim();
+    if (v === "" || v === "default") return undefined;
+    if (!DEFAULT_PERSONA_NAME_RE.test(v)) throw new Error("SLAUDE_DEFAULT_PERSONA must be a persona name: lowercase letters, digits and hyphens, starting with a letter or digit");
+    return v;
+  },
   /**
    * Default permission mode for new sessions. One of:
    *   default | acceptEdits | bypassPermissions | plan | dontAsk

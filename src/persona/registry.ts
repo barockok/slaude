@@ -11,6 +11,7 @@ import { resolveDbConfig } from "../db/client";
 import { SoulDataSchema, type SoulData } from "../soul/data";
 import { __resetSoulDataMemo, setSoulData } from "../soul/extract";
 import { aliasConflicts } from "./aliases";
+import { assertNamedDefault } from "./disk-check";
 import { readFileAgent, type FileAgent } from "./file-agent";
 
 export type { Persona, PersonaConfig };
@@ -99,7 +100,10 @@ function loadPersonas(): Persona[] {
     return [];
   }
 
+  const named = env.defaultPersona();
   for (const entry of entries) {
+    // The named default persona is the default, not a persona of its own.
+    if (entry === named) continue;
     const dir = join(root, entry);
     try {
       if (!statSync(dir).isDirectory()) continue;
@@ -186,7 +190,10 @@ export function buildSnapshotForTest(personas: unknown[]): PersonaRegistry {
 
 /** The default persona defined by $SLAUDE_HOME/agent.yaml, as the fields a managed `default` row carries; null without the file. */
 function loadFileDefault(): DefaultPersonaFields | null {
-  const a = readFileAgent(paths.home, "default");
+  // With SLAUDE_DEFAULT_PERSONA the file is personas/<name>/agent.yaml; the id stays `default`.
+  const named = env.defaultPersona();
+  if (named) assertNamedDefault(named, paths.home, paths.personas);
+  const a = named ? readFileAgent(join(paths.personas, named), named, process.env, true) : readFileAgent(paths.home, "default");
   if (!a) return null;
   for (const w of a.warnings) console.warn(`[persona] ${w}`);
   if (a.mcp !== undefined) refuseMcpClash(a.mcp);

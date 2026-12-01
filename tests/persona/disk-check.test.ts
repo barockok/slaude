@@ -54,3 +54,39 @@ describe("checkDiskPersonas", () => {
     expect(checkDiskPersonas(home)).toEqual({});
   });
 });
+
+describe("checkDiskPersonas with a named default", () => {
+  const ana = "name: ana\nsoul: x\n";
+
+  test("nothing is seeded on a bare home, and the named directory is enough", () => {
+    put("personas/ana/agent.yaml", ana);
+    expect(checkDiskPersonas(home, join(home, "personas"), "ana")).toEqual({});
+    expect(existsSync(join(home, "agent.yaml"))).toBe(false);
+  });
+
+  test("a missing directory is an error, never a seeded starter", () => {
+    expect(() => checkDiskPersonas(home, join(home, "personas"), "ana")).toThrow(/SLAUDE_DEFAULT_PERSONA='ana'.*does not exist/);
+    expect(existsSync(join(home, "agent.yaml"))).toBe(false);
+  });
+
+  test("an agent.yaml or SOUL.md in the home is refused", () => {
+    put("personas/ana/agent.yaml", ana);
+    put("agent.yaml", "name: default\nsoul: x\n");
+    expect(() => checkDiskPersonas(home, join(home, "personas"), "ana")).toThrow(/\$SLAUDE_HOME\/agent\.yaml also defines one/);
+    rmSync(join(home, "agent.yaml"));
+    put("SOUL.md", "# old");
+    expect(() => checkDiskPersonas(home, join(home, "personas"), "ana")).toThrow(/SOUL\.md also defines one/);
+  });
+
+  test("a name that differs from the variable is refused, naming both", () => {
+    put("personas/ana/agent.yaml", "name: bea\nsoul: x\n");
+    expect(() => checkDiskPersonas(home, join(home, "personas"), "ana")).toThrow(/'ana'.*name: 'bea'/);
+  });
+
+  test("a SOUL.md-only named persona elsewhere still stops; the home SOUL.md is not double reported", () => {
+    put("personas/ana/agent.yaml", ana);
+    put("personas/sam/SOUL.md", "# old");
+    expect(soulOnlyPersonas(home, join(home, "personas"), "ana")).toEqual(["sam"]);
+    expect(() => checkDiskPersonas(home, join(home, "personas"), "ana")).toThrow(/'sam'/);
+  });
+});

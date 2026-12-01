@@ -4,19 +4,29 @@
 
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { env } from "../config/env";
 import { paths } from "../config/home";
 import { readFileAgent } from "../persona/file-agent";
-import { soulOnlyPersonas } from "../persona/disk-check";
+import { assertNamedDefault, soulOnlyPersonas } from "../persona/disk-check";
 import { validateSoul } from "../soul/validate";
 
 function main() {
   let status = 0;
-  const targets: Array<{ name: string; dir: string }> = [{ name: "default", dir: paths.home }];
+  // With SLAUDE_DEFAULT_PERSONA the default persona is personas/<name>/agent.yaml.
+  let named: string | undefined;
+  try {
+    named = env.defaultPersona();
+    if (named) assertNamedDefault(named);
+  } catch (e) {
+    console.error(`[validate] ${(e as Error).message}`);
+    process.exit(2);
+  }
+  const targets: Array<{ name: string; dir: string }> = [{ name: named ?? "default", dir: named ? join(paths.personas, named) : paths.home }];
   if (existsSync(paths.personas)) {
     for (const n of readdirSync(paths.personas).sort()) {
       const dir = join(paths.personas, n);
       try {
-        if (statSync(dir).isDirectory()) targets.push({ name: n, dir });
+        if (n !== named && statSync(dir).isDirectory()) targets.push({ name: n, dir });
       } catch { /* skipped */ }
     }
   }
