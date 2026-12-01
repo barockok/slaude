@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main } from "../../src/cli/bundle";
@@ -77,5 +77,27 @@ describe("main", () => {
     const j = await run([repo, "--stage", "uat", "--out", join(tmp(), "o"), "--json"]);
     expect(j.code).toBe(1);
     expect(JSON.parse(j.out).ok).toBe(false);
+  });
+});
+
+describe("bundle --record flags", () => {
+  test("bad flag combinations exit 2", async () => {
+    const run = async (argv: string[]) => main(argv, { out: () => {}, err: () => {} });
+    expect(await run(["r", "--stage", "uat", "--record"])).toBe(2);
+    expect(await run(["r", "--stage", "uat", "--runtime", "x"])).toBe(2);
+    expect(await run(["r", "--stage", "uat", "--commit", "a".repeat(40), "--record", "--verify-lock"])).toBe(2);
+  });
+});
+
+describe("bundle --record and --verify-lock in process", () => {
+  test("record writes the lock; verify-lock passes then fails", async () => {
+    const repo = copyFixture("agents-repo");
+    const out = join(tmp(), "uat");
+    const sink = { out: () => {}, err: () => {} };
+    const sha = "a".repeat(40);
+    expect(await main([repo, "--stage", "uat", "--out", out, "--commit", sha, "--record"], sink)).toBe(0);
+    expect(await main([repo, "--stage", "uat", "--out", out, "--verify-lock"], sink)).toBe(0);
+    writeFileSync(join(repo, "fragments", "conduct.md"), "changed\n");
+    expect(await main([repo, "--stage", "uat", "--out", out, "--verify-lock"], sink)).toBe(1);
   });
 });
