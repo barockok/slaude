@@ -82,6 +82,40 @@ Set `SLAUDE_PLUGIN_ROOT` to the same value in the node's environment at run
 time. Without it a node still reports its plugins, and none of their HTTP
 servers are offered.
 
+## Pinning plugins and skills to commits
+
+`slaude install --frozen` is only as strict as the lock it reads. Write a
+version 2 lock with `slaude lock`, which resolves every plugin and skill ref to
+a commit SHA without installing anything:
+
+```sh
+slaude lock <repo> [--machine <label>] [--update [<id>]] [--check]
+```
+
+It reads `machines/<label>/slaude.json` and writes `machines/<label>/slaude.lock`
+(the label may be left out when there is one machine). The file has no
+timestamp, so the same inputs give the same bytes, and it records a hash of the
+manifest (`manifest_sha256`). A run without `--update` keeps what the lock
+already pins; `--update` re-resolves everything and `--update <id>` one plugin,
+skill or knowledge entry. `--check` writes nothing and exits 1 when the lock
+does not satisfy the manifest or the manifest hash differs.
+
+With a version 2 lock, `install --frozen` clones each plugin and skill at its
+locked commit, checks `git rev-parse HEAD`, and exits 3 on any difference:
+
+```
+[install] --frozen: plugin toolkit resolved to 3f9a1c2, slaude.lock pins 8b01d4e
+```
+
+It also exits 3 when `slaude.json` changed after the lock was written. The lock
+is never rewritten. A knowledge entry may write `track: <ref>` in place of
+`ref`: it follows that ref and is not frozen. A version 1 lock keeps today's
+behaviour (a warning, refs followed); only a lock from `slaude lock` is strict.
+
+Every install writes `$SLAUDE_HOME/.slaude-installed.json`: for each plugin and
+skill, the commit and a hash of the installed directory, so an edited
+directory can be told from the pinned one.
+
 ## What the gateway sees
 
 At start, before it claims any job, a node posts its report to
