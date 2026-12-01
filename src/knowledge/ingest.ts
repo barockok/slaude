@@ -8,6 +8,7 @@ import { execSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { paths, SLAUDE_HOME } from "../config/home";
+import { isV2Lock } from "../config/lockfile-version";
 import { manifestSchema, lockfileSchema, resolveGitUrl, type Manifest, type Lockfile } from "../config/manifest-schema";
 import { tryAcquire, release, heartbeat } from "../db/ingest-jobs";
 import { soulSystemBlock } from "../soul/loader";
@@ -62,19 +63,21 @@ export async function run(opts: IngestOptions): Promise<IngestResult> {
     const pushFn = opts._pushWiki ?? defaultPushWiki;
     const pushResult = await pushFn({ repoUrl: git, ref, kbDir });
 
-    // update lockfile with wiki_sha
+    // update lockfile with wiki_sha (a version 2 lock is written only by `slaude lock`)
     const lockPath = join(SLAUDE_HOME, "slaude.lock");
-    let lock: Lockfile = { version: 1, generated_at: new Date().toISOString(), marketplaces: {}, skills: {}, knowledge: {} };
-    if (existsSync(lockPath)) {
-      try { lock = lockfileSchema.parse(JSON.parse(readFileSync(lockPath, "utf8"))); } catch { /* keep default */ }
+    if (!isV2Lock(lockPath)) {
+      let lock: Lockfile = { version: 1, generated_at: new Date().toISOString(), marketplaces: {}, skills: {}, knowledge: {} };
+      if (existsSync(lockPath)) {
+        try { lock = lockfileSchema.parse(JSON.parse(readFileSync(lockPath, "utf8"))); } catch { /* keep default */ }
+      }
+      lock.slaude_knowledge = {
+        label, git, ref,
+        raw_sha: lock.slaude_knowledge?.raw_sha,
+        wiki_sha: pushResult.sha,
+      };
+      lock.generated_at = new Date().toISOString();
+      writeFileSync(lockPath, JSON.stringify(lock, null, 2) + "\n", "utf8");
     }
-    lock.slaude_knowledge = {
-      label, git, ref,
-      raw_sha: lock.slaude_knowledge?.raw_sha,
-      wiki_sha: pushResult.sha,
-    };
-    lock.generated_at = new Date().toISOString();
-    writeFileSync(lockPath, JSON.stringify(lock, null, 2) + "\n", "utf8");
 
     await release(job.id, "completed");
     return { ok: true, jobId: job.id, summary: `ingested ${rawFiles.length} raw file(s); ${subResult.pages_changed} wiki pages changed; pushed ${pushResult.sha.slice(0, 7)}` };
