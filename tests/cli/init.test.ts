@@ -180,7 +180,7 @@ describe("CI templates", () => {
     expect(text).toContain("vars.GATEWAY_URL_UAT");
     expect(doc.jobs["deliver-prod"].environment).toBe("prod");
     expect(text).toContain('--committed-at "$(git log -1 --format=%cI)"');
-    expect(text).toContain("sync-stage bundle");
+    expect(text).toContain("writes payload.json into --out");
   });
 
   test("Bitbucket pipelines, disk and sync: valid YAML, the three calls, path conditions", () => {

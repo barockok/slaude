@@ -458,7 +458,10 @@ Behaviour to know:
   reports unknown `persona.yaml` keys on stderr.
 
 - A sync whose `committedAt` is older than the live revision is refused with
-  409, before any model call. Rerunning an old CI job is safe.
+  409, before any model call. Rerunning an old CI job is safe. Going back on
+  purpose is possible only with `SLAUDE_DEPLOY_ALLOW_OLDER=on` on the gateway and
+  `?allowOlder=1` on the request; it is audited as `persona.sync.rollback` (see
+  [Rollback](rollback.md#pinning-an-older-revision-in-sync-mode)).
 - A persona removed from the repository is tombstoned, not deleted. Its Slack
   identity stops routing; the rows stay. A message mentioning it, or a reply
   in a thread that belonged to it, is dropped with a log line naming the
@@ -515,7 +518,7 @@ The JSON Schema for a definition file is
 ## Validate on pull requests
 
 ```sh
-bun run personas render ./ --check
+slaude personas render ./ --check
 ```
 
 `render <dir>` prints the payload; `--check` prints nothing and exits non-zero
@@ -527,7 +530,7 @@ can come before or after the directory.
 ## Exporting a running deployment into a repository
 
 ```sh
-bun run personas export --out ./persona-repo
+slaude personas export --out ./persona-repo
 ```
 
 Reads `$SLAUDE_HOME` and writes the layout above. User tokens become
@@ -562,8 +565,8 @@ fails the export.
 To migrate to [one file](#one-file-agentyaml), add `--format agent-yaml`:
 
 ```sh
-bun run personas export --format agent-yaml --out ./persona-repo
-bun run personas export --format agent-yaml --persona support-bot --out ./persona-repo
+slaude personas export --format agent-yaml --out ./persona-repo
+slaude personas export --format agent-yaml --persona support-bot --out ./persona-repo
 ```
 
 It writes one `personas/<name>/agent.yaml` per persona with the same secret
