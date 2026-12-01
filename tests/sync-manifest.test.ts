@@ -73,6 +73,14 @@ async function commitToRemote(repoPath: string, filepath: string, content: strin
   }
 }
 
+const V2_LOCK = JSON.stringify({
+  version: 2,
+  manifest_sha256: "a".repeat(64),
+  marketplaces: {},
+  skills: {},
+  knowledge: {},
+}, null, 2) + "\n";
+
 beforeEach(() => {
   ensureHome();
   if (existsSync(paths.skills)) rmSync(paths.skills, { recursive: true, force: true });
@@ -597,5 +605,38 @@ describe("git push", () => {
     } finally {
       rmSync(bareDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("syncManifest with a version 2 lock", () => {
+  test("leaves the lock byte-identical on the no-new-content path", async () => {
+    writeManifest({ plugins: [], skills: [], knowledge: [] });
+    writeFileSync(join(SLAUDE_HOME, "slaude.lock"), V2_LOCK);
+    const r = await syncManifest();
+    expect(r.isError).toBeUndefined();
+    expect(readFileSync(join(SLAUDE_HOME, "slaude.lock"), "utf8")).toBe(V2_LOCK);
+    expect(existsSync(join(SLAUDE_HOME, "slaude.lock.tmp"))).toBe(false);
+  });
+
+  test("still registers new skills in slaude.json but leaves the lock alone", async () => {
+    writeManifest({ plugins: [], skills: [], knowledge: [] });
+    writeFileSync(join(SLAUDE_HOME, "slaude.lock"), V2_LOCK);
+    skillOps.write("fresh", "F", "d", "b");
+    seedKb("fresh-kb", "# kb\n");
+    const r = await syncManifest();
+    expect(r.isError).toBeUndefined();
+    expect(JSON.parse(r.content[0]!.text).synced_skills).toEqual(["fresh"]);
+    expect(readParsedManifest().skills.map((s: any) => s.slug)).toContain("fresh");
+    expect(readFileSync(join(SLAUDE_HOME, "slaude.lock"), "utf8")).toBe(V2_LOCK);
+  });
+
+  test("a version 1 lock is still updated", async () => {
+    writeManifest({ plugins: [], skills: [], knowledge: [] });
+    writeFileSync(join(SLAUDE_HOME, "slaude.lock"), JSON.stringify({ version: 1, generated_at: "2020-01-01T00:00:00.000Z", marketplaces: {}, skills: {}, knowledge: {} }));
+    skillOps.write("v1skill", "F", "d", "b");
+    await syncManifest();
+    const lock = readParsedLock();
+    expect(lock.version).toBe(1);
+    expect(lock.generated_at).not.toBe("2020-01-01T00:00:00.000Z");
   });
 });
