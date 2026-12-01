@@ -117,6 +117,10 @@ switch (sub) {
     entry = "src/cli/status.ts";
     rest = argv.slice(1);
     break;
+  case "init":
+    entry = "src/cli/init.ts";
+    rest = argv.slice(1);
+    break;
   case "-h":
   case "--help":
     console.log(
@@ -142,6 +146,7 @@ switch (sub) {
         "  slaude bundle <repo> --stage <s> [--out <dir>] [--commit <sha>] [--json]  resolve one disk stage into a $SLAUDE_HOME overlay with .bundle.json",
         "  slaude promote <from> <to> [<repo>] [--verify <url>] [--dry-run]  write stages/<to>.lock from stages/<from>.lock when the tree is what <from> ran",
         "  slaude status [<repo>] [--stage <s>] (--url <base> | --home <dir>) [--strict] [--json]  compare a live process or a home with stages/<s>.lock, and report plugin drift",
+        "  slaude init <dir> [--mode disk|sync] [--stages uat,prod] [--ci github|bitbucket|none]  scaffold an agents repository with a starter persona and CI files",
         "  slaude memory-places move [--apply] [--persona <name>]  copy the pages that belong to one memory place out of the persona's slice (dry run by default; originals are kept)",
         "  slaude domain slice-tombstone add|remove|list  revoke a user-slice name (or *) from the memory union",
         "",
