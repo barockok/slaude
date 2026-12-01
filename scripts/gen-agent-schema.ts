@@ -9,7 +9,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { zodToJsonSchema } from "zod-to-json-schema";
-import { AGENT_SCHEMA_URL, AgentSchema } from "../src/persona/agent-schema";
+import { AGENT_SCHEMA_URL, AuthoredAgentSchema } from "../src/persona/agent-schema";
 import { ENVIRONMENT_SCHEMA_URL, EnvironmentDefinitionSchema } from "../src/remote/definitions/schema";
 import { BOX_SCHEMA_URL, BoxFileSchema } from "../src/box/definition";
 import { LAYOUT_SCHEMA_URL, LayoutSchema } from "../src/gitops/layout";
@@ -28,7 +28,7 @@ function dedupeDescriptions(node: unknown, parent?: string): void {
 }
 
 export function buildAgentJsonSchema(): Record<string, unknown> {
-  const generated = zodToJsonSchema(AgentSchema, { target: "jsonSchema7", $refStrategy: "none" }) as Record<string, unknown>;
+  const generated = zodToJsonSchema(AuthoredAgentSchema, { target: "jsonSchema7", $refStrategy: "none" }) as Record<string, unknown>;
   const { $schema, ...rest } = generated;
   const schema = { $schema, $id: AGENT_SCHEMA_URL, title: "slaude agent.yaml", ...rest } as Record<string, unknown>;
   // A repeated skill or guardrail is refused by the validator; say so in the editor too.

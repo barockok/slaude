@@ -429,5 +429,24 @@ export const AgentSchema = z
   .strict()
   .describe("A slaude agent: one file per persona, at personas/<name>/agent.yaml. Unknown keys are refused at every level.");
 
+/** A fragment name in `soulInclude`: the file `fragments/<name>.md` of an agents repository. */
+export const SOUL_INCLUDE_NAME_RE = /^[a-z0-9][a-z0-9-]{0,40}$/;
+
+/**
+ * What an author writes in a repository's `personas/<name>/agent.yaml`: the runtime
+ * file plus `soulInclude`, which `slaude bundle` resolves into `soul`. The editor JSON
+ * Schema is generated from this; the runtime keeps parsing with `AgentSchema`, which
+ * refuses the key.
+ */
+export const AuthoredAgentSchema = AgentSchema.extend({
+  soulInclude: z
+    .array(
+      z.string(typeMessage({ other: "must be a fragment name" })).regex(SOUL_INCLUDE_NAME_RE, "must be a fragment name: lowercase letters, digits and hyphens"),
+      typeMessage({ other: "must be a list of fragment names" }),
+    )
+    .optional()
+    .describe("Names of shared text fragments (fragments/<name>.md in the agents repository) appended to the soul, in this order, when the bundle is built. Each name once. Example: [conduct]"),
+});
+
 export { CHANNEL_KEY_RE };
 export type AgentFile = z.infer<typeof AgentSchema>;

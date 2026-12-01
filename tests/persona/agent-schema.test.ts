@@ -5,6 +5,7 @@ import { parse } from "yaml";
 import { AGENT_SCHEMA_FILE, AGENT_SCHEMA_URL, agentSchemaText, buildAgentJsonSchema } from "../../scripts/gen-agent-schema";
 import { CORPUS, CORPUS_DIR } from "./agent-corpus";
 import { parseAgentYaml } from "../../src/persona/agent-def";
+import { AgentSchema, AuthoredAgentSchema } from "../../src/persona/agent-schema";
 
 describe("docs/site/schemas/agent.schema.json", () => {
   test("the committed file is what the Zod schema generates, so a schema change always changes a file under docs/** and republishes (run `bun run schema:agent`)", () => {
@@ -65,6 +66,15 @@ describe("JSON Schema parity with the validator (ajv)", () => {
       });
     }
   }
+
+  test("soulInclude is an authored key: the editor schema accepts it, the runtime refuses it with a bundling hint", () => {
+    expect(validate({ name: "a", soul: "x", soulInclude: ["conduct"] })).toBe(true);
+    expect(validate({ name: "a", soul: "x", soulInclude: ["../x"] })).toBe(false);
+    expect(() => parseAgentYaml("a", "name: a\nsoul: x\nsoulInclude: [conduct]\n")).toThrow("persona 'a': agent.yaml soulInclude is resolved by slaude bundle; this file has not been bundled");
+    expect(AgentSchema.safeParse({ name: "a", soul: "x", soulInclude: [] }).success).toBe(false);
+    expect(AuthoredAgentSchema.safeParse({ name: "a", soul: "x", soulInclude: "conduct" }).success).toBe(false);
+    expect(AuthoredAgentSchema.safeParse({ name: "a", soul: "x", soulInclude: [3] }).success).toBe(false);
+  });
 
   test("repeated skills and guardrails are flagged in the editor too", () => {
     expect(validate({ name: "a", soul: "x", skills: ["a", "a"] })).toBe(false);

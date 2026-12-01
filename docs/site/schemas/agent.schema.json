@@ -619,6 +619,14 @@
         }
       ],
       "description": "Per-channel behaviour, keyed by channel reference. Write slack:channel:C0EXAMPLE; a bare Slack channel id key is accepted for one more release with a warning. Example: { \"slack:channel:C0EXAMPLE\": { session: channel, proactive: true } }"
+    },
+    "soulInclude": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]{0,40}$"
+      },
+      "description": "Names of shared text fragments (fragments/<name>.md in the agents repository) appended to the soul, in this order, when the bundle is built. Each name once. Example: [conduct]"
     }
   },
   "required": [
