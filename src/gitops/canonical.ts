@@ -44,15 +44,18 @@ export interface TreeEntry {
 
 /**
  * The regular files under `root`, sorted by path in byte order. A name that starts
- * with `.` is skipped (a file or a whole directory). A symlink anywhere is an error:
- * what a checkout links to is not part of the tree. A missing root is an empty list.
+ * with `.` is skipped (a file or a whole directory), except a file whose root-relative
+ * path is in `opts.dotFiles` (a bundle carries `.mcp.json` and nothing else with a dot).
+ * A symlink anywhere is an error: what a checkout links to is not part of the tree.
+ * A missing root is an empty list.
  */
-export function listFiles(root: string): TreeEntry[] {
+export function listFiles(root: string, opts: { dotFiles?: readonly string[] } = {}): TreeEntry[] {
+  const dotFiles = new Set(opts.dotFiles ?? []);
   const out: TreeEntry[] = [];
   const walk = (rel: string): void => {
     for (const entry of readdirSync(join(root, rel))) {
-      if (entry.startsWith(".")) continue;
       const path = rel ? `${rel}/${entry}` : entry;
+      if (entry.startsWith(".") && !dotFiles.has(path)) continue;
       const abs = join(root, path);
       const st = lstatSync(abs);
       if (st.isSymbolicLink()) throw new Error(`${path}: symlinks are not allowed in an agents repository`);
