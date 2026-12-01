@@ -194,6 +194,23 @@ jobs:
           SLAUDE_REDIS_TEST_URL: redis://localhost:6379
           SUITE_PASS_FLOOR: "1400"
         run: scripts/ci-test-shards.sh test-output-pg.txt
+      - name: Coverage of the Postgres-only deploy paths
+        # The persona sync (applySync and its rollback branch) runs only on Postgres, so the sqlite job's report
+        # never covers it. Re-run the files that exercise it with coverage and upload them under their own flag;
+        # Codecov merges flags, so the patch check sees these lines. Not the whole suite: the shards above stay
+        # coverage-free (bunfig.ci-shard.toml), and this step takes seconds.
+        env:
+          SLAUDE_DB: pg
+        run: bun --config=bunfig.ci-shard.toml test --coverage --coverage-reporter=lcov --coverage-dir=coverage-pg tests/persona/run-sync-rollback.test.ts tests/gateway/deploy/api.test.ts
+      - name: Upload Postgres-only coverage to Codecov
+        if: always()
+        continue-on-error: true
+        uses: codecov/codecov-action@v5
+        with:
+          files: coverage-pg/lcov.info
+          flags: pglite
+          fail_ci_if_error: false
+          token: ${{ secrets.CODECOV_TOKEN }}
       - name: Sim transcripts on PGLite
         env:
           SLAUDE_DB: pg

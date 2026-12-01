@@ -1,3 +1,4 @@
+import type { DbClient } from "./client";
 import { db, dbDialect } from "./schema";
 
 /**
@@ -65,7 +66,7 @@ export function timeKey(ms: number): string {
 const MAX_LIMIT = 500;
 
 /** `detailsJson`: the details already serialized by the writer (serialized once). */
-export async function insert(ev: AuditEvent, detailsJson: string = JSON.stringify(ev.details ?? {})): Promise<void> {
+export async function insert(ev: AuditEvent, detailsJson: string = JSON.stringify(ev.details ?? {}), client: Pick<DbClient, "run"> = db): Promise<void> {
   const cols = [
     "id", "persona", "at", "actor_kind", "actor_id", "action", "target_kind", "target_id",
     "decision", "session_id", "channel_id", "thread_ts", "summary", "details",
@@ -79,7 +80,7 @@ export async function insert(ev: AuditEvent, detailsJson: string = JSON.stringif
     cols.push("tenant_id");
     params.push(ev.tenantId);
   }
-  await db.run(
+  await client.run(
     `INSERT INTO audit_events (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`,
     params,
   );

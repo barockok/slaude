@@ -1,5 +1,5 @@
 import { describe, expect, test, afterEach, beforeEach } from "bun:test";
-import { startHealthServer, healthRoutes, deployHandlerForRole, brainImportHandlerForRole } from "../src/health";
+import { startHealthServer, healthRoutes, deployHandlerForRole, brainImportHandlerForRole, syncRevisionForRole } from "../src/health";
 
 let server: ReturnType<typeof startHealthServer> = null;
 
@@ -124,5 +124,17 @@ describe("/healthz build info", () => {
     expect(Object.keys(body.build).sort()).toEqual(
       ["bundle", "bundle_verified", "commit", "image", "lock", "revision", "source", "stage", "version"],
     );
+  });
+  test("a gateway reports the stored sync revision as build.revision; a failed read reports none; other roles have no reader", async () => {
+    const { __resetBuildInfoForTests } = await import("../src/build-info");
+    __resetBuildInfoForTests();
+    const rev = async (read: () => Promise<{ revision: string } | null>) => {
+      const routes = healthRoutes({ liveSessions: () => 0, syncRevision: syncRevisionForRole("gateway", read) });
+      return ((await (await routes(new Request("http://x/healthz")))!.json()) as any).build.revision;
+    };
+    expect(await rev(async () => ({ revision: "abc123" }))).toBe("abc123");
+    expect(await rev(async () => null)).toBeNull();
+    expect(await rev(async () => { throw new Error("no table"); })).toBeNull();
+    for (const role of ["mono", "node"]) expect(syncRevisionForRole(role, async () => null)).toBeUndefined();
   });
 });

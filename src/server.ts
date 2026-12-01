@@ -5,7 +5,8 @@ import { AgentManager } from "./agent/manager";
 import { createSlackApp } from "./gateway/slack/adapter";
 import { createGateway } from "./gateway/core/gateway";
 import { createHttpSlackTransport } from "./gateway/slack/http-transport";
-import { startHealthServer, deployHandlerForRole, brainImportHandlerForRole } from "./health";
+import { startHealthServer, deployHandlerForRole, brainImportHandlerForRole, syncRevisionForRole } from "./health";
+import { syncState } from "./db/personas";
 import { assertOAuthKeyCanary } from "./agent/mcp-oauth/store";
 import { sharedLoopback } from "./agent/mcp-oauth/shared-loopback";
 import { verifyState } from "./agent/mcp-oauth/state";
@@ -148,6 +149,7 @@ async function main() {
         liveSessions: () => agent.liveCount(),
         v1: role !== "node" ? (req: Request) => slack.fetchV1(req) : undefined,
         deploy: deployHandlerForRole(role, (req) => slack.fetchDeploy?.(req) ?? Promise.resolve(null)),
+        syncRevision: syncRevisionForRole(role, () => syncState("default")),
         brainImport: brainImportHandlerForRole(role, (req) => slack.fetchBrainImport?.(req) ?? Promise.resolve(null)),
         panel: panelMounted ? (req: Request) => slack.fetchPanel(req) : undefined,
         portal: role !== "node" ? (req: Request) => slack.fetchPortal(req) : undefined,
@@ -160,6 +162,7 @@ async function main() {
       liveSessions: () => agent.liveCount(),
       v1: role !== "node" ? (req) => slack.fetchV1(req) : undefined,
       deploy: deployHandlerForRole(role, (req) => slack.fetchDeploy?.(req) ?? Promise.resolve(null)),
+      syncRevision: syncRevisionForRole(role, () => syncState("default")),
       brainImport: brainImportHandlerForRole(role, (req) => slack.fetchBrainImport?.(req) ?? Promise.resolve(null)),
       panel: panelMounted ? (req) => slack.fetchPanel(req) : undefined,
       portal: role !== "node" ? (req) => slack.fetchPortal(req) : undefined,

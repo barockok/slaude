@@ -31,6 +31,29 @@ describe("slaude bundle (spawned)", () => {
     expect(v.stdout + v.stderr).toContain("ok");
   });
 
+  test("a sync stage writes payload.json beside the tree; a missing --commit exits 2", async () => {
+    const repo = copyFixture("agents-repo-sync");
+    const out = join(tmp(), "prod");
+    const args = ["bundle", repo, "--stage", "prod", "--out", out, "--commit", "e".repeat(40), "--committed-at", "2026-12-01T10:00:00Z"];
+    const r = await runSlaude([...args, "--check", "--json"]);
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.stdout).payload).toBe(join(out, "payload.json"));
+    expect(JSON.parse(readFileSync(join(out, "payload.json"), "utf8"))).toMatchObject({ revision: "e".repeat(40), committedAt: "2026-12-01T10:00:00Z" });
+    expect((await runSlaude(["bundle", repo, "--stage", "prod", "--out", join(tmp(), "x")])).code).toBe(2);
+  });
+
+  test("a sync stage records and verifies its stage lock like a disk stage (mode sync, bundle = tree hash)", async () => {
+    const repo = copyFixture("agents-repo-sync");
+    const commit = "f".repeat(40);
+    const base = ["bundle", repo, "--stage", "prod", "--commit", commit, "--check"];
+    expect((await runSlaude([...base, "--out", join(tmp(), "a"), "--verify-lock"])).code).toBe(1);
+    const rec = await runSlaude([...base, "--out", join(tmp(), "b"), "--record", "--json"]);
+    expect(rec.code).toBe(0);
+    const lock = JSON.parse(readFileSync(join(repo, "stages/prod.lock"), "utf8"));
+    expect(lock).toMatchObject({ stage: "prod", mode: "sync", commit, bundle: JSON.parse(rec.stdout).hash });
+    expect((await runSlaude([...base, "--out", join(tmp(), "c"), "--verify-lock"])).code).toBe(0);
+  });
+
   test("no slaude.yaml, no stage and an unknown stage exit 2", async () => {
     expect((await runSlaude(["bundle", tmp(), "--stage", "uat"])).code).toBe(2);
     expect((await runSlaude(["bundle", copyFixture("agents-repo")])).code).toBe(2);
@@ -66,6 +89,22 @@ describe("main", () => {
     expect(existsSync(join(repo, ".slaude/out/uat/.bundle.json"))).toBe(true);
     const w = await run([repo, "--stage", "uat"], { build: () => ({ out: "o", warnings: ["w1"], manifest: { hash: "h", files: [] } }) });
     expect(w.err).toContain("warning: w1");
+  });
+
+  test("sync flags reach the build, and the payload is named in the output", async () => {
+    let seen: Record<string, unknown> = {};
+    const build = (o: Record<string, unknown>) => {
+      seen = o;
+      return { out: "o", warnings: [], payloadFile: "o/payload.json", manifest: { hash: "h", files: [] } };
+    };
+    const t = await run(["r", "--stage", "prod", "--commit", "a".repeat(40), "--no-push", "--committed-at", "2026-12-01T10:00:00Z"], { build });
+    expect(t.code).toBe(0);
+    expect(t.out).toContain("payload: o/payload.json");
+    expect(seen).toMatchObject({ noPush: true, committedAt: "2026-12-01T10:00:00Z" });
+    expect(seen.check).toBeUndefined();
+    await run(["r", "--stage", "prod", "--check"], { build });
+    expect(seen.check).toBe(true);
+    expect(JSON.parse((await run(["r", "--stage", "prod", "--json"], { build })).out).payload).toBe("o/payload.json");
   });
 
   test("a check failure exits 1 and names the problem; --json carries it", async () => {
