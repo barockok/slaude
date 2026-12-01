@@ -71,3 +71,14 @@ describe("securitySwitchViolations: an unknown value refuses the boot, naming th
     expect(bad[1]).toContain("SLAUDE_NODE_BOOT_CHECK");
   });
 });
+
+describe("SLAUDE_DEPLOY_ALLOW_OLDER", () => {
+  test("is a gateway switch: off by default, a bad value refuses boot", () => {
+    for (const role of ["mono", "gateway"] as const) {
+      expect(securitySwitchViolations(role, {})).toEqual([]);
+      expect(securitySwitchViolations(role, { SLAUDE_DEPLOY_ALLOW_OLDER: "on" })).toEqual([]);
+      expect(securitySwitchViolations(role, { SLAUDE_DEPLOY_ALLOW_OLDER: "sometimes" }).join("\n")).toContain("SLAUDE_DEPLOY_ALLOW_OLDER");
+    }
+    expect(securitySwitchViolations("node", { SLAUDE_DEPLOY_ALLOW_OLDER: "sometimes" })).toEqual([]);
+  });
+});

@@ -249,6 +249,20 @@ pgOnly("the preview token (dry runs only)", () => {
     expect(res!.status).toBe(422);
     expect(((await res!.json()) as { error: string }).error).toContain("personas export --format agent-yaml");
   });
+
+  test("an older revision: 409 by default and with ?allowOlder=1 alone; applied only with the env switch too; no token is 401", async () => {
+    const newer = { ...body, revision: "r2", committedAt: "2026-10-01T11:00:00Z" };
+    expect((await api().fetch(post(DEPLOY, newer)))!.status).toBe(200);
+    const withSwitch = (v: string) => createDeployApi({ pubsub: null, env: () => ({ PERSONA_ANA_XOXP: "user-token-secret-value", SLAUDE_DEPLOY_ALLOW_OLDER: v }) });
+    expect((await api().fetch(post(DEPLOY, body)))!.status).toBe(409);
+    expect((await api().fetch(post(DEPLOY, body, "?allowOlder=1")))!.status).toBe(409);
+    expect((await withSwitch("on").fetch(post(DEPLOY, body)))!.status).toBe(409);
+    expect((await withSwitch("off").fetch(post(DEPLOY, body, "?allowOlder=1")))!.status).toBe(409);
+    expect((await withSwitch("on").fetch(post(null, body, "?allowOlder=1")))!.status).toBe(401);
+    const ok = await withSwitch("on").fetch(post(DEPLOY, body, "?allowOlder=1"));
+    expect(ok!.status).toBe(200);
+    expect(((await ok!.json()) as { revision: string }).revision).toBe("r1");
+  });
 });
 
 describe("health mounting", () => {

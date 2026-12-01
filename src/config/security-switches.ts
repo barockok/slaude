@@ -46,6 +46,7 @@ export const GATEWAY_FLAG_SWITCHES = [
   "SLAUDE_NODE_LEGACY",
   "SLAUDE_NODE_ALLOW_TOKENLESS_PENDING",
   "SLAUDE_DEPLOY_STRICT",
+  "SLAUDE_DEPLOY_ALLOW_OLDER",
 ] as const;
 
 /** On/off switches read by a node. */

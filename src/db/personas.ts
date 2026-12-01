@@ -15,6 +15,7 @@ import type { EnvironmentsReport } from "../remote/definitions/sync";
 import type { BoxSyncReport } from "./boxes";
 import type { DbClient } from "./client";
 import { db, dbDialect } from "./schema";
+import * as AuditEvents from "./audit-events";
 import { GLOBAL_SCOPE, versionScope } from "./skill-versions";
 import { encrypt, decrypt, isEncrypted } from "./crypto";
 import { mergeEffective, sameDesired, type DesiredPersona, type EffectivePersona, type Override, type OverrideField } from "../persona/effective";
@@ -198,7 +199,15 @@ export async function personaByName(
 export async function applySync(
   tenant: string,
   rows: DesiredPersona[],
-  meta: { revision: string; committedAt: number; by: string },
+  meta: {
+    revision: string; committedAt: number; by: string;
+    /**
+     * Accept a revision older than the live one (a rollback). Set only by runSync, after the gateway switch
+     * SLAUDE_DEPLOY_ALLOW_OLDER and the request flag both said yes. A real step back writes one
+     * `persona.sync.rollback` audit row in this transaction, so the change and its record commit or fail together.
+     */
+    allowOlder?: boolean;
+  },
   /** References the personas carry; missing records are created in this transaction, in state declared. */
   refs?: { uses: RefUse[]; workspaces: string[] },
   /** Written in the same transaction (environment definitions); a throw rolls the personas back too. */
@@ -214,6 +223,11 @@ export async function applySync(
     // syncs cannot both pass it. Same shape as CronJobs.claimDue.
     await tx.run(`INSERT INTO tenants (id, name, status, created_at) VALUES (?, ?, 'active', ?) ON CONFLICT (id) DO NOTHING`,
       [tenant, tenant, now]);
+    // Read the live row first (locked on Postgres) only on the rollback path, so the audit row can name both revisions.
+    const prior = meta.allowOlder
+      ? await tx.one<{ revision: string; committed_at: number }>(
+        `SELECT revision, committed_at FROM persona_sync_state WHERE tenant_id = ?${tx.dialect === "pg" ? " FOR UPDATE" : ""}`, [tenant])
+      : null;
     const claimed = await tx.query<{ tenant_id: string }>(
       `INSERT INTO persona_sync_state (tenant_id, revision, committed_at, synced_at, synced_by, override_version)
        VALUES (?, ?, ?, ?, ?, 1)
@@ -221,12 +235,21 @@ export async function applySync(
          revision = excluded.revision, committed_at = excluded.committed_at,
          synced_at = excluded.synced_at, synced_by = excluded.synced_by,
          override_version = persona_sync_state.override_version + 1
-       WHERE persona_sync_state.committed_at <= excluded.committed_at
+       ${meta.allowOlder ? "" : "WHERE persona_sync_state.committed_at <= excluded.committed_at"}
        RETURNING tenant_id`,
       [tenant, meta.revision, meta.committedAt, now, meta.by]);
     if (!claimed.length) {
       const live = await tx.one<{ revision: string }>(`SELECT revision FROM persona_sync_state WHERE tenant_id = ?`, [tenant]);
       throw new StaleRevisionError(live?.revision ?? "unknown");
+    }
+    if (prior && Number(prior.committed_at) > meta.committedAt) {
+      const at = Date.now();
+      const details = { from: prior.revision, to: meta.revision, fromCommittedAt: Number(prior.committed_at), toCommittedAt: meta.committedAt };
+      await AuditEvents.insert({
+        id: `${AuditEvents.timeKey(at)}-${randomUUID().replace(/-/g, "").slice(0, 12)}`, tenantId: tenant, persona: "default", at, actorKind: "system", actorId: meta.by,
+        action: "persona.sync.rollback", targetKind: "tenant", targetId: tenant,
+        summary: `persona sync rolled back from ${prior.revision} to ${meta.revision}`, details,
+      }, JSON.stringify(details), tx);
     }
 
     const existing = new Map(
