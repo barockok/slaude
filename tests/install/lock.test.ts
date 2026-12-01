@@ -143,3 +143,20 @@ describe("slaude lock", () => {
     expect(calls).toBe(3);
   });
 });
+
+describe("lock shape shared with the agents-repo fixture", () => {
+  test("lockfileV2Schema parses the fixture lock and slaude lock writes the same shape", async () => {
+    const { lockfileV2Schema } = await import("../../src/config/manifest-schema");
+    const fixture = join(import.meta.dir, "..", "fixtures", "agents-repo");
+    const parsed = lockfileV2Schema.parse(JSON.parse(readFileSync(join(fixture, "machines", "main", "slaude.lock"), "utf8")));
+    expect(parsed.version).toBe(2);
+    // The fixture's manifest is empty: locking it writes the fixture's keys, with a real hash.
+    mkdirSync(join(repo, "machines", "fx"), { recursive: true });
+    writeFileSync(join(repo, "machines", "fx", "slaude.json"), readFileSync(join(fixture, "machines", "main", "slaude.json")));
+    expect(await main([repo, "--machine", "fx"], deps())).toBe(0);
+    const written = readLock("fx");
+    expect(Object.keys(written).sort()).toEqual(Object.keys(parsed).sort());
+    expect(written.marketplaces).toEqual(parsed.marketplaces);
+    expect(written.manifest_sha256).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
