@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=https://barockok.github.io/slaude/schemas/environment.schema.json
+name: team-sandbox
+description: Shared build box for the example team.
+kind: ssh
+shared: true
+trust: unlocked
+defaultDir: /srv/work
+ssh:
+  host: build-box.example.com
+  user: dev
+  hostKey: "SHA256:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq"

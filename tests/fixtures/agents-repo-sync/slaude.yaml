@@ -1,0 +1,3 @@
+version: 1
+stages:
+  - { name: prod, mode: sync, boxes: true, minBoxTier: gvisor }

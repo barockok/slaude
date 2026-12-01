@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=https://barockok.github.io/slaude/schemas/box.schema.json
+version: 1
+name: ruby-dev
+description: Ruby and Node for the example repositories
+image:
+  ref: registry.example/boxes/ruby-dev@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+tier: gvisor
+egress:
+  allow:
+    - registry.npmjs.org
+    - github.com

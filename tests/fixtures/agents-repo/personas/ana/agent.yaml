@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://barockok.github.io/slaude/schemas/agent.schema.json
+name: ana
+description: "Answers support questions"
+soulInclude: [conduct]
+soul: |
+  # Persona
+
+  ## Identity
+  - Name: Ana
+  - Voice: friendly and brief
+access:
+  manager: slack:user:U0EXAMPLE
+channels:
+  slack:channel:C0EXAMPLE: { session: channel }

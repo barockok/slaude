@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=https://barockok.github.io/slaude/schemas/agent.schema.json
+name: default
+description: "The default agent of the example team"
+box: ruby-dev
+environment:
+  allow: [env:team-sandbox]
+soul: |
+  # Persona
+
+  ## Identity
+  - Name: Default
+access:
+  manager: slack:user:U0EXAMPLE

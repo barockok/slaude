@@ -1,0 +1,3 @@
+model: provider/model-name
+channels:
+  slack:channel:C0EXAMPLE: { session: channel, proactive: true }
