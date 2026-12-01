@@ -1,0 +1,74 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://barockok.github.io/slaude/schemas/layout.schema.json",
+  "title": "slaude.yaml, the layout of an agents repository",
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "number",
+      "const": 1,
+      "description": "The layout version"
+    },
+    "stages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,30}$",
+            "description": "The stage's name, unique in this file: lower-case letters, digits and -, at most 31 characters"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "disk",
+              "sync"
+            ],
+            "description": "disk: a mono process reads a bundle as its $SLAUDE_HOME. sync: a gateway takes the content on /deploy"
+          },
+          "machine": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$",
+            "description": "Disk only, required there: the directory under machines/ whose plugins, skills and MCP servers this stage runs"
+          },
+          "defaultPersona": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "description": "Disk only: the persona under personas/ that is the default persona (SLAUDE_DEFAULT_PERSONA)"
+          },
+          "boxes": {
+            "type": "boolean",
+            "default": false,
+            "description": "Sync only: this stage enables boxes, so boxes/ is checked and its image digests are locked"
+          },
+          "minBoxTier": {
+            "type": "string",
+            "enum": [
+              "gvisor",
+              "bwrap",
+              "none"
+            ],
+            "description": "Only with boxes: true: the weakest sandbox tier a box of this stage may ask for"
+          },
+          "promotesFrom": {
+            "type": "string",
+            "description": "The stage whose lock this stage takes in `slaude promote`"
+          }
+        },
+        "required": [
+          "name",
+          "mode"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "description": "The stages, in the order a change moves through them"
+    }
+  },
+  "required": [
+    "version",
+    "stages"
+  ],
+  "additionalProperties": false
+}

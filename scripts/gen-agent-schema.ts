@@ -2,7 +2,8 @@
  * Writes docs/site/schemas/agent.schema.json from the Zod schema in
  * src/persona/agent-schema.ts, and environment.schema.json from the one in
  * src/remote/definitions/schema.ts, and box.schema.json from the one in
- * src/box/definition.ts: `bun run schema:agent`. A test regenerates each in
+ * src/box/definition.ts, and layout.schema.json from the one in
+ * src/gitops/layout.ts: `bun run schema:agent`. A test regenerates each in
  * memory and fails when the committed file differs, so the two cannot drift.
  */
 import { writeFileSync } from "node:fs";
@@ -11,6 +12,7 @@ import { zodToJsonSchema } from "zod-to-json-schema";
 import { AGENT_SCHEMA_URL, AgentSchema } from "../src/persona/agent-schema";
 import { ENVIRONMENT_SCHEMA_URL, EnvironmentDefinitionSchema } from "../src/remote/definitions/schema";
 import { BOX_SCHEMA_URL, BoxFileSchema } from "../src/box/definition";
+import { LAYOUT_SCHEMA_URL, LayoutSchema } from "../src/gitops/layout";
 
 export { AGENT_SCHEMA_URL };
 export const AGENT_SCHEMA_FILE = join(import.meta.dir, "..", "docs", "site", "schemas", "agent.schema.json");
@@ -81,6 +83,21 @@ export function boxSchemaText(): string {
   return JSON.stringify(buildBoxJsonSchema(), null, 2) + "\n";
 }
 
+export { LAYOUT_SCHEMA_URL };
+export const LAYOUT_SCHEMA_FILE = join(import.meta.dir, "..", "docs", "site", "schemas", "layout.schema.json");
+
+export function buildLayoutJsonSchema(): Record<string, unknown> {
+  const generated = zodToJsonSchema(LayoutSchema, { target: "jsonSchema7", $refStrategy: "none" }) as Record<string, unknown>;
+  const { $schema, ...rest } = generated;
+  const schema = { $schema, $id: LAYOUT_SCHEMA_URL, title: "slaude.yaml, the layout of an agents repository", ...rest } as Record<string, unknown>;
+  dedupeDescriptions(schema);
+  return schema;
+}
+
+export function layoutSchemaText(): string {
+  return JSON.stringify(buildLayoutJsonSchema(), null, 2) + "\n";
+}
+
 if (import.meta.main) {
   writeFileSync(AGENT_SCHEMA_FILE, agentSchemaText());
   console.log(`wrote ${AGENT_SCHEMA_FILE}`);
@@ -88,4 +105,6 @@ if (import.meta.main) {
   console.log(`wrote ${ENVIRONMENT_SCHEMA_FILE}`);
   writeFileSync(BOX_SCHEMA_FILE, boxSchemaText());
   console.log(`wrote ${BOX_SCHEMA_FILE}`);
+  writeFileSync(LAYOUT_SCHEMA_FILE, layoutSchemaText());
+  console.log(`wrote ${LAYOUT_SCHEMA_FILE}`);
 }
