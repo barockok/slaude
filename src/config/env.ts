@@ -733,6 +733,8 @@ export const env = {
   threadHeadMessages: () => Math.min(50, intAtLeastZero("SLAUDE_THREAD_HEAD_MESSAGES", 10)),
   /** Longest the thread head may delay a first turn, in milliseconds, covering the Slack read, the author checks and the name lookups (`SLAUDE_THREAD_HEAD_DEADLINE_MS`, default 1500). Past it the turn runs with no head. */
   threadHeadDeadlineMs: () => intAtLeastOne("SLAUDE_THREAD_HEAD_DEADLINE_MS", 1500),
+  /** Directory for the guardrail signing key and high-water mark (`SLAUDE_GUARDRAIL_STATE_DIR`; empty means `$SLAUDE_HOME/guardrails`). */
+  guardrailStateDir: () => (process.env.SLAUDE_GUARDRAIL_STATE_DIR ?? "").trim(),
   /** Most always-loaded owner guardrail prose per agent (`SLAUDE_GUARDRAIL_PROSE_MAX`, characters, default 4000). */
   guardrailProseMax: () => intAtLeastOne("SLAUDE_GUARDRAIL_PROSE_MAX", 4000),
   /** How long an inbound guardrail's reply stays quiet for the same person in the same thread (`SLAUDE_GUARDRAIL_REPLY_QUIET_SECS`, default 600). */

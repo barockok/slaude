@@ -16,14 +16,30 @@
  * threat model says so (it does not stop an adversarial agent there).
  */
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { masterKey, MasterKeyError } from "../db/crypto";
 import { paths } from "../config/home";
+import { env } from "../config/env";
 import { dbDialect } from "../db/client";
 
+/** The default (legacy) state location: `$SLAUDE_HOME/guardrails`. */
 export const GUARDRAILS_DIR = join(paths.home, "guardrails");
 export const HMAC_KEY_FILE = join(GUARDRAILS_DIR, ".hmac-key");
+export const HIGH_WATER_NAME = ".high-water.json";
+
+/** Where the key file and the high-water mark live: `SLAUDE_GUARDRAIL_STATE_DIR` when set, else the default. */
+export function guardrailStateDir(): string {
+  const v = env.guardrailStateDir();
+  return v ? resolve(v) : GUARDRAILS_DIR;
+}
+export const hmacKeyFile = (): string => join(guardrailStateDir(), ".hmac-key");
+
+/** Every directory a session's file tools must not reach: the default one, and the state directory when it differs. */
+export function guardrailProtectedDirs(): string[] {
+  const d = guardrailStateDir();
+  return d === GUARDRAILS_DIR ? [GUARDRAILS_DIR] : [GUARDRAILS_DIR, d];
+}
 
 export type KeySource = "master-key" | "key-file";
 
@@ -32,10 +48,73 @@ let cached: { key: Buffer; source: KeySource } | null = null;
 /** No key can be used: Postgres without SLAUDE_MASTER_KEY, or an unreadable key file. */
 export class GuardrailKeyError extends Error {}
 
+const READ_ONLY_HINT = "set SLAUDE_GUARDRAIL_STATE_DIR to a writable directory, or set SLAUDE_MASTER_KEY";
+let migratedFor: string | null = null;
+
+const nonEmpty = (f: string): boolean => {
+  try {
+    return readFileSync(f, "utf8").trim() !== "";
+  } catch {
+    return false;
+  }
+};
+
+const readMarks = (f: string): Record<string, number> => {
+  try {
+    const v = JSON.parse(readFileSync(f, "utf8")) as Record<string, unknown>;
+    return Object.fromEntries(Object.entries(v).filter(([, n]) => typeof n === "number" && Number.isSafeInteger(n))) as Record<string, number>;
+  } catch {
+    return {};
+  }
+};
+
+/**
+ * Once per process, when SLAUDE_GUARDRAIL_STATE_DIR names a directory other
+ * than the default: copy the legacy key and high-water mark into it. The key
+ * must survive (a fresh one would stop the stored set verifying), so a failed
+ * copy throws. A mark already present in the new directory is raised to the
+ * legacy one, never lowered. The legacy files are left in place.
+ */
+export function migrateLegacyState(): void {
+  const dir = guardrailStateDir();
+  if (migratedFor === dir || dir === GUARDRAILS_DIR) return;
+  const legacyMark = join(GUARDRAILS_DIR, HIGH_WATER_NAME);
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const key = join(dir, ".hmac-key");
+    if (nonEmpty(HMAC_KEY_FILE) && !nonEmpty(key)) {
+      copyFileSync(HMAC_KEY_FILE, key);
+      chmodSync(key, 0o600);
+      console.log(`[guardrails] copied the signing key from ${HMAC_KEY_FILE} to ${key}; the old file is left in place`);
+    }
+    const mark = join(dir, HIGH_WATER_NAME);
+    if (existsSync(legacyMark)) {
+      const merged = existsSync(mark) ? readMarks(mark) : {};
+      let changed = !existsSync(mark);
+      for (const [t, n] of Object.entries(readMarks(legacyMark))) {
+        if ((merged[t] ?? 0) < n) {
+          merged[t] = n;
+          changed = true;
+        }
+      }
+      if (changed) {
+        const tmp = `${mark}.${process.pid}.tmp`;
+        writeFileSync(tmp, JSON.stringify(merged), { mode: 0o600 });
+        renameSync(tmp, mark);
+        console.log(`[guardrails] copied the high-water mark from ${legacyMark} to ${mark}; the old file is left in place`);
+      }
+    }
+  } catch (e) {
+    throw new GuardrailKeyError(`cannot copy the guardrail state into ${dir} (${(e as Error).message}); ${READ_ONLY_HINT}`);
+  }
+  migratedFor = dir;
+}
+
 /** Read the key file, retrying briefly while another process is still writing it. */
 function readKeyFile(): string {
+  const file = hmacKeyFile();
   for (let i = 0; i < 20; i++) {
-    const raw = existsSync(HMAC_KEY_FILE) ? readFileSync(HMAC_KEY_FILE, "utf8").trim() : "";
+    const raw = existsSync(file) ? readFileSync(file, "utf8").trim() : "";
     if (raw) return raw;
     Bun.sleepSync(10);
   }
@@ -68,25 +147,30 @@ export function guardrailKey(): { key: Buffer; source: KeySource } {
   if (dbDialect() === "pg") {
     throw new GuardrailKeyError("owner guardrails on Postgres need SLAUDE_MASTER_KEY (32 random bytes, base64) to sign and verify the stored set");
   }
-  let raw = existsSync(HMAC_KEY_FILE) ? readKeyFile() : "";
+  migrateLegacyState();
+  const keyFile = hmacKeyFile();
+  let raw = existsSync(keyFile) ? readKeyFile() : "";
   if (!raw) {
-    mkdirSync(dirname(HMAC_KEY_FILE), { recursive: true });
     const fresh = randomBytes(32).toString("base64");
-    // wx: two processes racing to create it must not both win with different keys.
     try {
-      writeFileSync(HMAC_KEY_FILE, `${fresh}\n`, { mode: 0o600, flag: "wx" });
+      mkdirSync(guardrailStateDir(), { recursive: true });
+      // wx: two processes racing to create it must not both win with different keys.
+      writeFileSync(keyFile, `${fresh}\n`, { mode: 0o600, flag: "wx" });
       raw = fresh;
-    } catch {
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") {
+        throw new GuardrailKeyError(`cannot create the guardrail signing key at ${keyFile} (${(e as Error).message}); ${READ_ONLY_HINT}`);
+      }
       raw = readKeyFile();
     }
     try {
-      chmodSync(HMAC_KEY_FILE, 0o600);
+      chmodSync(keyFile, 0o600);
     } catch {
       /* best effort */
     }
   }
   const key = Buffer.from(raw, "base64");
-  if (key.length < 32) throw new GuardrailKeyError(`${HMAC_KEY_FILE} does not hold a 32-byte key`);
+  if (key.length < 32) throw new GuardrailKeyError(`${keyFile} does not hold a 32-byte key`);
   cached = { key, source: "key-file" };
   return cached;
 }
@@ -95,12 +179,13 @@ export function guardrailKey(): { key: Buffer; source: KeySource } {
 export function peekKeySource(): KeySource | null {
   if (cached) return cached.source;
   if (hasMasterKey()) return "master-key";
-  return existsSync(HMAC_KEY_FILE) ? "key-file" : null;
+  return existsSync(hmacKeyFile()) || (guardrailStateDir() !== GUARDRAILS_DIR && existsSync(HMAC_KEY_FILE)) ? "key-file" : null;
 }
 
 /** TEST SEAM: forget the cached key (a changed env or key file is re-read). */
 export function __resetGuardrailKeyForTests(): void {
   cached = null;
+  migratedFor = null;
 }
 
 function mac(parts: unknown[]): string {

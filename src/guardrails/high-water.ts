@@ -18,9 +18,11 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Redis } from "ioredis";
-import { GUARDRAILS_DIR, GuardrailIntegrityError } from "./integrity";
+import { GUARDRAILS_DIR, GuardrailIntegrityError, HIGH_WATER_NAME, guardrailStateDir, migrateLegacyState } from "./integrity";
 
-export const HIGH_WATER_FILE = join(GUARDRAILS_DIR, ".high-water.json");
+/** The default location; the live one follows SLAUDE_GUARDRAIL_STATE_DIR (see highWaterFile). */
+export const HIGH_WATER_FILE = join(GUARDRAILS_DIR, HIGH_WATER_NAME);
+export const highWaterFile = (): string => join(guardrailStateDir(), HIGH_WATER_NAME);
 
 const memory = new Map<string, number>();
 let redis: { client: Redis; key: (tenant: string) => string } | null = null;
@@ -31,9 +33,15 @@ export function setHighWaterRedis(client: Redis | null, prefix = "slaude"): void
 }
 
 function readFile(): Record<string, number> {
-  if (!existsSync(HIGH_WATER_FILE)) return {};
   try {
-    const v = JSON.parse(readFileSync(HIGH_WATER_FILE, "utf8")) as Record<string, unknown>;
+    migrateLegacyState();
+  } catch (e) {
+    console.warn(`[guardrails] ${(e as Error).message}`);
+  }
+  const file = highWaterFile();
+  if (!existsSync(file)) return {};
+  try {
+    const v = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
     return Object.fromEntries(Object.entries(v).filter(([, n]) => typeof n === "number" && Number.isSafeInteger(n))) as Record<string, number>;
   } catch {
     return {};
@@ -66,10 +74,11 @@ export async function raiseHighWater(tenant: string, version: number): Promise<v
   const file = readFile();
   if ((file[tenant] ?? 0) < version) {
     try {
-      mkdirSync(dirname(HIGH_WATER_FILE), { recursive: true });
-      const tmp = `${HIGH_WATER_FILE}.${process.pid}.tmp`;
+      const target = highWaterFile();
+      mkdirSync(dirname(target), { recursive: true });
+      const tmp = `${target}.${process.pid}.tmp`;
       writeFileSync(tmp, JSON.stringify({ ...file, [tenant]: version }), { mode: 0o600 });
-      renameSync(tmp, HIGH_WATER_FILE);
+      renameSync(tmp, target);
     } catch (e) {
       console.warn(`[guardrails] high-water file not written: ${(e as Error).message}`);
     }
@@ -93,7 +102,7 @@ export async function raiseHighWater(tenant: string, version: number): Promise<v
 export async function __resetHighWaterForTests(keys: readonly string[] = ["default"]): Promise<void> {
   memory.clear();
   try {
-    if (existsSync(HIGH_WATER_FILE)) writeFileSync(HIGH_WATER_FILE, "{}");
+    if (existsSync(highWaterFile())) writeFileSync(highWaterFile(), "{}");
   } catch {
     /* read-only test home */
   }
