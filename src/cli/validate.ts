@@ -21,7 +21,7 @@ function main() {
     }
   }
   for (const name of soulOnlyPersonas()) {
-    console.error(`[validate] ${name}: has a SOUL.md and no agent.yaml; convert it with: bun run personas migrate ${name}`);
+    console.error(`[validate] ${name}: has a SOUL.md and no agent.yaml; convert it with: slaude personas migrate ${name}`);
     status = 1;
   }
   let found = 0;

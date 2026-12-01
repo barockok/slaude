@@ -122,6 +122,9 @@ COPY --from=boxinit /out/box-init /usr/local/lib/slaude-box/box-init
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json bun.lock tsconfig.json ./
 COPY src ./src
+# The launcher, so that `slaude personas|install|validate` work inside the image.
+COPY bin ./bin
+RUN ln -s /app/bin/slaude.ts /usr/local/bin/slaude
 # Bundled skills that ship with the product. seedBundledSkills() copies any
 # missing slug into $SLAUDE_HOME/skills on boot — robust against a mounted PVC
 # shadowing the baked-in /data/.slaude/skills below.
