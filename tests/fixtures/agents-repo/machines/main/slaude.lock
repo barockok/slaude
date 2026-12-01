@@ -1,7 +1,7 @@
 {
-  "version": 2,
-  "manifest_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "knowledge": {},
+  "manifest_sha256": "4f3fc5e4054be2d657d8b8c275849b1c0e4b1b50c18583888d245bd6c0e47d12",
   "marketplaces": {},
   "skills": {},
-  "knowledge": {}
+  "version": 2
 }
