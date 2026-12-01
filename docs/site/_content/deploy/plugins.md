@@ -112,6 +112,8 @@ is never rewritten. A knowledge entry may write `track: <ref>` in place of
 `ref`: it follows that ref and is not frozen. A version 1 lock keeps today's
 behaviour (a warning, refs followed); only a lock from `slaude lock` is strict.
 
+A version 2 lock is written only by `slaude lock`: skill sync (`sync_manifest`) and knowledge ingest leave it untouched, so a runtime action cannot rewrite what a reviewer approved.
+
 Every install writes `$SLAUDE_HOME/.slaude-installed.json`: for each plugin and
 skill, the commit and a hash of the installed directory, so an edited
 directory can be told from the pinned one.
