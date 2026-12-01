@@ -20,12 +20,7 @@ afterEach(() => {
 });
 const COMMIT = "c".repeat(40);
 const AT = "2026-12-01T10:00:00.000Z";
-/** The fixture's prod stage carries a box stage patch, which a sync bundle refuses until the box rules land. */
-function syncRepo(): string {
-  const repo = copyFixture("agents-repo-sync");
-  rmSync(join(repo, "boxes/ruby-dev/stages"), { recursive: true });
-  return repo;
-}
+const syncRepo = (): string => copyFixture("agents-repo-sync");
 
 describe("buildSyncBundle", () => {
   test("payload.json equals renderDir of the written tree, with revision = commit", async () => {
@@ -78,11 +73,16 @@ describe("buildSyncBundle", () => {
     expect(calls).toEqual(["build push=false", "build push=true"]);
   });
 
-  test("a box stage patch for this stage is refused, never skipped", async () => {
-    const repo = copyFixture("agents-repo-sync");
-    const e = await buildSyncBundle({ repo, stage: "prod", out: fresh(), commit: COMMIT }).catch((x) => x);
+  test("the payload carries the box as the stage patch makes it; a patch naming no stage is a check error", async () => {
+    const repo = syncRepo();
+    const r = await buildSyncBundle({ repo, stage: "prod", out: fresh(), commit: COMMIT, check: true });
+    const box = JSON.parse(readFileSync(r.payloadFile, "utf8")).boxes[0];
+    expect(JSON.stringify(box)).toContain("registry.npmjs.org");
+    expect(JSON.stringify(box)).not.toContain("github.com");
+    writeFileSync(join(repo, "boxes/ruby-dev/stages/nowhere.yaml"), "egress:\n  allow:\n    - registry.npmjs.org\n");
+    const e = await buildSyncBundle({ repo, stage: "prod", out: fresh(), commit: COMMIT, check: true }).catch((x) => x);
     expect(e).toBeInstanceOf(BundleCheckError);
-    expect(e.message).toContain("boxes/ruby-dev/stages/prod.yaml");
+    expect(e.message).toContain("names no stage");
   });
 
   test("a stage that does not enable boxes carries none and compiles none", async () => {

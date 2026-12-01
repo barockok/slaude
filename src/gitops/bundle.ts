@@ -23,6 +23,7 @@ import { bundlePrefix } from "../build-info";
 import { BUNDLE_FILE, readBundleManifest, writeBundleManifest, type BundleManifest } from "./bundle-manifest";
 import { listFiles, sha256Hex, treeHash, type TreeEntry } from "./canonical";
 import { readLayout } from "./layout";
+import { materializeBoxes } from "./box-patch";
 import { resolveStage } from "./resolve";
 import { BOX_REGISTRY_ENV, compileBoxes, dockerResolver, type ImageResolver } from "../cli/box";
 import { renderDir } from "../cli/personas";
@@ -300,15 +301,7 @@ export async function buildSyncBundle(opts: BundleOptions): Promise<SyncBundleRe
     const parsed = parseGuardrail(g.slug, g.md);
     if (parsed.blocking.length) problems.push(`guardrail '${g.slug}': ${parsed.blocking.join("; ")}`);
   }
-  const boxesDir = join(opts.repo, "boxes");
-  const withBoxes = stage.boxes && existsSync(boxesDir);
-  if (withBoxes) {
-    // A box stage patch is applied by the box rules; until they land here, a patch for this stage is refused, never skipped.
-    for (const box of readdirSync(boxesDir)) {
-      const patch = join(boxesDir, box, "stages", `${stage.name}.yaml`);
-      if (existsSync(patch)) problems.push(`boxes/${box}/stages/${stage.name}.yaml: box stage patches are not applied by slaude bundle yet; remove it or bundle without it`);
-    }
-  }
+  const withBoxes = stage.boxes && resolved.boxes.length > 0;
   if (problems.length) throw new BundleCheckError(problems);
 
   const out = opts.out ?? join(opts.repo, ".slaude", "out", stage.name);
@@ -320,7 +313,8 @@ export async function buildSyncBundle(opts: BundleOptions): Promise<SyncBundleRe
   }
   const envDir = join(opts.repo, "environments");
   if (existsSync(envDir)) cpSync(envDir, join(out, "environments"), { recursive: true });
-  if (withBoxes) cpSync(boxesDir, join(out, "boxes"), { recursive: true, filter: (src) => !/[\\/]stages$/.test(src) });
+  // The boxes as this stage runs them: stage patches applied, no stages/ folders.
+  if (withBoxes) materializeBoxes(opts.repo, resolved.boxes, join(out, "boxes"));
   const files = listFiles(out);
 
   let payload: ReturnType<typeof renderDir>;

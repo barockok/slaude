@@ -31,12 +31,10 @@ describe("slaude bundle (spawned)", () => {
     expect(v.stdout + v.stderr).toContain("ok");
   });
 
-  test("a sync stage writes payload.json beside the tree; a missing --commit exits 2, a box stage patch exits 1", async () => {
+  test("a sync stage writes payload.json beside the tree; a missing --commit exits 2", async () => {
     const repo = copyFixture("agents-repo-sync");
     const out = join(tmp(), "prod");
     const args = ["bundle", repo, "--stage", "prod", "--out", out, "--commit", "e".repeat(40), "--committed-at", "2026-12-01T10:00:00Z"];
-    expect((await runSlaude(args)).code).toBe(1);
-    rmSync(join(repo, "boxes/ruby-dev/stages"), { recursive: true });
     const r = await runSlaude([...args, "--check", "--json"]);
     expect(r.code).toBe(0);
     expect(JSON.parse(r.stdout).payload).toBe(join(out, "payload.json"));
@@ -46,7 +44,6 @@ describe("slaude bundle (spawned)", () => {
 
   test("a sync stage records and verifies its stage lock like a disk stage (mode sync, bundle = tree hash)", async () => {
     const repo = copyFixture("agents-repo-sync");
-    rmSync(join(repo, "boxes/ruby-dev/stages"), { recursive: true });
     const commit = "f".repeat(40);
     const base = ["bundle", repo, "--stage", "prod", "--commit", commit, "--check"];
     expect((await runSlaude([...base, "--out", join(tmp(), "a"), "--verify-lock"])).code).toBe(1);
