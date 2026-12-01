@@ -226,8 +226,7 @@ export async function applySync(
     // syncs cannot both pass it. Same shape as CronJobs.claimDue.
     await tx.run(`INSERT INTO tenants (id, name, status, created_at) VALUES (?, ?, 'active', ?) ON CONFLICT (id) DO NOTHING`,
       [tenant, tenant, now]);
-    // Read the live row first (locked on Postgres) only on the rollback path, so the audit row can name both revisions.
-    const prior = meta.allowOlder
+    const prior = meta.allowOlder // rollback path only: read the live row (locked on Postgres) so the audit row names both revisions
       ? await tx.one<{ revision: string; committed_at: number }>(
         `SELECT revision, committed_at FROM persona_sync_state WHERE tenant_id = ?${tx.dialect === "pg" ? " FOR UPDATE" : ""}`, [tenant])
       : null;
