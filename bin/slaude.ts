@@ -85,6 +85,18 @@ switch (sub) {
     entry = "src/cli/env.ts";
     rest = argv.slice(1);
     break;
+  case "personas":
+    entry = "src/cli/personas.ts";
+    rest = argv.slice(1);
+    break;
+  case "install":
+    entry = "src/cli/install.ts";
+    rest = argv.slice(1);
+    break;
+  case "validate":
+    entry = "src/cli/validate.ts";
+    rest = argv.slice(1);
+    break;
   case "-h":
   case "--help":
     console.log(
@@ -98,6 +110,9 @@ switch (sub) {
         "  slaude voice-loop     (internal) realtime voice loop child for a call",
         "  slaude brain connect  OAuth-bootstrap the remote brain link (SLAUDE_BRAIN_URL)",
         "  slaude brain reembed --model-mismatch|--adopt [--apply]  repair embedding labels or the brain record (dry run by default)",
+        "  slaude personas migrate|render|export ...  convert, render or export persona definitions (same as bun run personas)",
+        "  slaude install [--update] [--frozen] [--check]  install the dependencies declared in slaude.json (same as bun run install-deps)",
+        "  slaude validate       check every agent.yaml under $SLAUDE_HOME (same as bun run validate-soul)",
         "  slaude guardrails import <dir> [--prune] [--dry-run] [--repair]  store GUARDRAIL.md folders as owner guardrails",
         "  slaude box check <dir>  validate every boxes/<name>/box.yaml of a deploy repository",
         "  slaude domain reconcile [--dry-run] [--json]  backfill and repair users, bindings and boundaries",
