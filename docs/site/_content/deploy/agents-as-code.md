@@ -13,10 +13,7 @@ One repository tree holds everything a team needs to run its agents: the agent d
 Either way, what a person reviews is what runs. Shared text and stage differences are resolved once, at bundle time, so the runtime, the gateway and the console only ever see one flat `agent.yaml`.
 
 > **Status of the commands on this page.** Everything described here is on
-> `main` and behaves as written, with one exception: box digests in the stage
-> lock and `slaude bundle --box-digests` are **in review** (an open pull
-> request), so no release has them and you must not script against them. The
-> stage lock's `boxes` map exists but stays empty until that change lands.
+> `main` and behaves as written.
 >
 > | Command or feature | Status |
 > |---|---|
@@ -27,7 +24,7 @@ Either way, what a person reviews is what runs. Shared text and stage difference
 > | `model`, `mcp`, `runsOn` and a `userToken` placeholder in an on-disk `agent.yaml` | Available |
 > | Box rules in `check`, box stage patches, plugin drift in `status` | Available |
 > | Rollback to an older revision in sync mode (`SLAUDE_DEPLOY_ALLOW_OLDER`) | Available |
-> | Box digests in the stage lock, `slaude bundle --box-digests` | In review |
+> | Box digests in the stage lock (`bundle --record`, `promote`, `status --box-digests`) | Available |
 
 ## Vocabulary
 
@@ -152,7 +149,7 @@ A stage patch `boxes/<name>/stages/<stage>.yaml` is a strict merge patch over `b
 
 A sync bundle of a stage that enables boxes resolves image digests through the registry in `SLAUDE_BOX_REGISTRY`. `slaude bundle --check` reads box files only and touches no registry, `--no-push` builds missing images without pushing them (the payload then holds stand-in digests, is for a dry run and must not be deployed; bundle prints a warning), and the default builds and pushes what the registry lacks.
 
-Status: available, except for digests in the stage lock. Recording the digest of every box image in `stages/<stage>.lock`, so that a promotion carries the same image from one stage to the next, and `slaude bundle --box-digests` are **in review** and not on `main`. Today the lock's `boxes` map is written empty and `promote` copies it as it finds it. [Boxes](boxes.md#the-gitops-flow) describes how to gate boxes in CI.
+A stage that enables boxes records the digest of every box image in `stages/<stage>.lock`, so a promotion carries the same image from one stage to the next. `slaude bundle --record` on such a stage writes `boxes: { "<name>": "<repository>@sha256:..." }`, sorted by name and byte-stable (`{}` for a stage without boxes). A digest that is a stand-in (from `--check` or `--no-push`, or an image that was never pushed) is refused: exit 1 and no lock is written, so push the image first. `slaude promote` compiles the target stage's boxes, refuses when a box is missing on either side or a digest differs from the earlier lock, and otherwise carries the map unchanged. To compare the lock with what a gateway holds, see [Drift](#drift). [Boxes](boxes.md#the-gitops-flow) describes how to gate boxes in CI.
 
 ## The toolchain
 
@@ -171,8 +168,8 @@ Every command below is available. Exit codes follow one convention across the ne
 | `slaude bundle ... --record --commit <sha> [--runtime <image@sha256:...>]` | Also write `stages/<stage>.lock`. Refused (exit 2) for a stage that has `promotesFrom`, and without `--commit`. |
 | `slaude bundle ... --verify-lock` | Exit 1 unless the computed bundle hash equals `stages/<stage>.lock`. Cannot be combined with `--record`. |
 | `slaude bundle ... --check`, `--no-push`, `--committed-at <iso>` | Sync stages only (see [the bundle](#the-bundle)). |
-| `slaude promote <from> <to> [<repo>] [--dry-run] [--verify <url>]` | Write the next stage's lock from the earlier one. `<repo>` defaults to `.`. Exit 1 when refused, 3 when the `--verify` url cannot be read. |
-| `slaude status [<repo>] [--stage <s>] (--url <base> \| --home <dir>) [--strict] [--json]` | Compare a live process with its stage lock. Exit 1 on a mismatch or plugin drift, 2 on usage or a missing lock, 3 when the process is unreachable or its answer is not a build report. |
+| `slaude promote <from> <to> [<repo>] [--dry-run] [--verify <url> [--box-digests <file\|->]]` | Write the next stage's lock from the earlier one. `<repo>` defaults to `.`. Exit 1 when refused (including a box digest mismatch or a stand-in digest), 2 for a malformed `--box-digests` file or `--box-digests` without `--verify`, 3 when the `--verify` url cannot be read. |
+| `slaude status [<repo>] [--stage <s>] (--url <base> \| --home <dir>) [--strict] [--box-digests <file\|->] [--json]` | Compare a live process with its stage lock. Exit 1 on a mismatch or plugin drift, 2 on usage or a missing lock, 3 when the process is unreachable or its answer is not a build report. |
 
 CI templates for GitHub Actions and Bitbucket Pipelines are written by `slaude init` (see [Starting a repository](#starting-a-repository-slaude-init)).
 
@@ -240,7 +237,7 @@ The output is reproducible: canonical JSON and a byte-order file sort, so the sa
 | `lock` | Hash of the machine's `slaude.lock`, or `null`. |
 | `runtime.version` | The slaude version that recorded it. |
 | `runtime.image` | The `--runtime <image@sha256:...>` the pipeline passed, or `null`. |
-| `boxes` | Box name to `repository@sha256:...`. Empty until box digests land (in review). |
+| `boxes` | Box name to `repository@sha256:...`, sorted by name; `{}` for a stage without boxes. |
 | `promotedFrom` | `null`, or `{ "stage": ..., "bundle": ... }` for the stage a promotion came from. |
 
 Because git holds the lock, git says what is running per stage, and reverting a commit that changed a lock is a complete record of a rollback.
@@ -255,7 +252,7 @@ With `--verify <url>` it first asks the live earlier stage on `/healthz` and ref
 
 `slaude status [<repo>] --stage <s> --url <base>` reads `<base>/healthz` and compares its `build` object with `stages/<s>.lock`; `--home <dir>` reads the home's `.bundle.json` and `slaude.lock` instead. The stage defaults to the one the process reports. It compares the version always, the image when both sides report one (`--strict` also fails when either is missing), the bundle hash (for a sync stage, the gateway's revision against the lock's commit), the plugin lock, and, for a disk stage, the source and commit when the process reports them. With `--home` it also checks each plugin and skill of the home's `slaude.lock` against the install receipt, reporting each as `ok`, `missing`, `modified` (another commit, or a directory that changed since install) or `unlocked` (installed but not in the lock). Any non-ok result is exit 1. `--json` prints the same result as JSON. A stage with no lock is exit 2, and the message says to run `bundle --record` first.
 
-For a box stage, the digests the gateway holds are listed by `slaude box digests --in-use`; comparing them with the lock follows the box digest change (in review).
+For a box stage, `--box-digests <file|->` compares the lock's `boxes` with a file (or standard input) holding the output of `slaude box digests --in-use` on the gateway host: one `<repository>@sha256:<digest>` per line. A locked digest the gateway does not hold is drift (exit 1). A digest the gateway holds that the lock lacks is printed as a note, because an older version that a session still pins is expected, and fails only with `--strict`. An empty file means the gateway holds nothing. A malformed line exits 2 and names the line number. `slaude promote <from> <to> --verify <url> --box-digests <file|->` applies the same comparison to the live earlier stage.
 
 ## Rollback
 
@@ -352,7 +349,6 @@ Whether a merge patch over `access` is safe for approver lists in every case (li
 
 ## Known limits
 
-- Box digests in the stage lock and `--box-digests` are in review (see the status table).
 - A `${PERSONA_*}` placeholder does not expand in the `mcp` of an on-disk `agent.yaml`: it stays as written, because those variables belong to the gateway.
 - The gateway runtime bundle for a persona that came from disk still ignores the file's `mcp` and `model`; they apply to a mono process reading the file.
 - `provider` stays refused in an on-disk `agent.yaml`.

@@ -6,7 +6,7 @@ date: 2026-12-01
 # Agents as code: one tree for a single process and for the gateway
 
 **Date:** 2026-12-01
-**Status:** merged for `v0.46.0-rc.51`, except box digests in the stage lock (open pull request).
+**Status:** merged for `v0.46.0-rc.51`.
 
 ## What was built
 
@@ -48,7 +48,6 @@ plus `personas`, `install` and `validate` as subcommands of the image's launcher
 
 ## What is open
 
-- Box digests in the stage lock and `--box-digests` are in review.
 - A `${PERSONA_*}` placeholder does not expand in the `mcp` of an on-disk definition.
 - The gateway runtime bundle for a disk persona (item 3 above).
 - `provider` stays refused on disk.
