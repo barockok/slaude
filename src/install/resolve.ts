@@ -1,6 +1,6 @@
 // Pure manifest and lock logic: normalising entries, hashing the manifest,
 // deciding whether a lock satisfies it, and building a version 2 lock.
-import { createHash } from "node:crypto";
+import { canonicalJson, sha256Hex } from "../gitops/canonical";
 import {
   resolveGitUrl,
   resolveSkillSlug,
@@ -10,24 +10,14 @@ import {
   type Manifest,
 } from "../config/manifest-schema";
 
+export { canonicalJson };
+
 /** Thrown for a bad `--update <id>`: a usage error, not a network one. */
 export class UnknownEntryError extends Error {}
 
-/** JSON with sorted keys, two spaces, a trailing newline: the same bytes for the same data. */
-export function canonicalJson(value: unknown): string {
-  const sort = (v: unknown): unknown => {
-    if (Array.isArray(v)) return v.map(sort);
-    if (v && typeof v === "object") {
-      return Object.fromEntries(Object.keys(v as object).sort().map((k) => [k, sort((v as Record<string, unknown>)[k])]));
-    }
-    return v;
-  };
-  return JSON.stringify(sort(value), null, 2) + "\n";
-}
-
 /** Hash of the parsed manifest, so a reformatted slaude.json still matches its lock. */
 export function manifestSha256(manifest: Manifest): string {
-  return createHash("sha256").update(canonicalJson(manifest)).digest("hex");
+  return sha256Hex(canonicalJson(manifest));
 }
 
 /** Vercel-style `source` entries become git + ref + path. Returns a copy. */
