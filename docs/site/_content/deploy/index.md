@@ -336,7 +336,9 @@ behavior documented on this page, unchanged.
   installs arrive via `bun run slack-app add` or the OAuth flow
   (`/slack/oauth/start`, enabled by `SLACK_CLIENT_ID`). Webhook mode also runs
   standalone in `mono` role — it doesn't require this topology.
-- **[Personas as code](personas-as-code.md)** — sync personas from a git
+- **[Agents as code](agents-as-code.md)** — manage agents from one git
+  repository tree, delivered to a single process or a gateway.
+- **[Personas as code](personas-as-code.md)** — the gateway sync: personas from a git
   repository with a CI job (`/deploy`, its own token, dry-run diff).
 - **[Console and portal](panel.md)**: the operator console (`SLAUDE_PANEL=1`:
   agents and their mandates and grants, sessions with take-control-from-Slack
