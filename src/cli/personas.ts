@@ -39,7 +39,7 @@ import { paths } from "../config/home";
 import { LABEL_RE } from "../queue/keys";
 import { readGuardrailDir } from "../guardrails/files";
 import { parseGuardrail } from "../guardrails/format";
-import { definitionGuardrailWarnings, parsePayload, PayloadError, PERSONA_NAME_RE, PERSONA_VAR_PREFIX, resolvePlaceholders, safeKey, capPaths, payloadVersionFor, providerWarnings, type SyncPayload } from "../persona/sync/payload";
+import { definitionGuardrailWarnings, parsePayload, PayloadError, PERSONA_NAME_RE, PERSONA_PLACEHOLDER_ONLY, PERSONA_VAR_PREFIX, resolvePlaceholders, safeKey, capPaths, payloadVersionFor, providerWarnings, type SyncPayload } from "../persona/sync/payload";
 import { AGENT_YAML_MODELINE } from "../persona/agent-schema";
 import { AGENT_YAML, agentDocument, documentPartsFromSoul, exportedChannelSettings, LEGACY_FILES, parseAgentYaml, proseOnlySoul } from "../persona/agent-def";
 import { extractSoulData } from "./legacy-soul-extract";
@@ -223,7 +223,6 @@ export function renderDir(
 const upper = (s: string) => s.replace(/[^A-Za-z0-9]/g, "_").toUpperCase();
 // Only a placeholder the gateway will resolve is kept as is; any other value,
 // including a ${NAME} outside PERSONA_*, is replaced by a generated PERSONA_ name.
-const PLACEHOLDER_ONLY = /^\$\{PERSONA_[A-Z0-9_]+\}$/;
 
 const SECRET_ARG_RE = /(key=|token=|secret=|password=|passwd=|bearer )/i;
 const SECRET_FLAG_RE = /^--?[a-z0-9_-]*(key|token|secret|password)$/i;
@@ -314,7 +313,7 @@ function scrubMcp(persona: string, file: string, raw: string, reg: Map<string, s
         if (typeof v !== "string") {
           bad(`${field}.${k} is not a string — cannot be exported safely`);
         }
-        if (PLACEHOLDER_ONLY.test(v as string)) continue;
+        if (PERSONA_PLACEHOLDER_ONLY.test(v as string)) continue;
         const name = `${PERSONA_VAR_PREFIX}${upper(persona)}_${upper(server)}_${upper(k)}`;
         claim(reg, name, `${persona}/${server}/${k}`);
         m[k] = `\${${name}}`;
