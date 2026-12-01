@@ -97,6 +97,10 @@ switch (sub) {
     entry = "src/cli/validate.ts";
     rest = argv.slice(1);
     break;
+  case "lock":
+    entry = "src/cli/lock.ts";
+    rest = argv.slice(1);
+    break;
   case "-h":
   case "--help":
     console.log(
@@ -117,6 +121,7 @@ switch (sub) {
         "  slaude box check <dir>  validate every boxes/<name>/box.yaml of a deploy repository",
         "  slaude domain reconcile [--dry-run] [--json]  backfill and repair users, bindings and boundaries",
         "  slaude env list [--tenant <id>] | unbind-shared (--tenant <id> | --all-tenants) (--dry-run | --apply)  shared environments: bound threads, and the rollback step to rc.21",
+        "  slaude lock <repo> [--machine <label>] [--update [<id>]] [--check]  pin plugin and skill refs to commit SHAs in machines/<label>/slaude.lock",
         "  slaude memory-places move [--apply] [--persona <name>]  copy the pages that belong to one memory place out of the persona's slice (dry run by default; originals are kept)",
         "  slaude domain slice-tombstone add|remove|list  revoke a user-slice name (or *) from the memory union",
         "",
