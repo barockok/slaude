@@ -10,6 +10,7 @@ function deps(withProvider: string[], fsTenant = false) {
     loadFilesystem: () => { calls.push("fs"); },
     isFilesystemTenant: async () => fsTenant,
     checkDisk: () => { calls.push("disk"); return {}; },
+    importBundleGuardrails: async () => { calls.push("guardrails"); },
   };
   return { d, calls };
 }
@@ -54,13 +55,21 @@ describe("bootPersonaState disk check", () => {
   test("a filesystem tenant runs the disk check before the registry loads", async () => {
     const { d, calls } = deps([], true);
     await bootPersonaState("gateway", "pg", d);
-    expect(calls).toEqual(["disk", "refresh:default", "poll:default"]);
+    expect(calls).toEqual(["disk", "guardrails", "refresh:default", "poll:default"]);
   });
 
   test("a managed tenant skips it: its personas come from the database", async () => {
     const { d, calls } = deps([], false);
     await bootPersonaState("gateway", "pg", d);
     expect(calls).not.toContain("disk");
+    expect(calls).not.toContain("guardrails");
+  });
+
+  test("a failed guardrail import stops the boot before the registry loads", async () => {
+    const { d, calls } = deps([], true);
+    d.importBundleGuardrails = async () => { throw new Error("refusing to boot: bad guardrail"); };
+    await expect(bootPersonaState("mono", "sqlite", d)).rejects.toThrow(/refusing to boot/);
+    expect(calls).not.toContain("refresh:default");
   });
 
   test("a SOUL.md with no agent.yaml stops the boot before anything loads", async () => {

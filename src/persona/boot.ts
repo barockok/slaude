@@ -11,6 +11,7 @@
 import { assertNoProviderRefsInMono } from "../gateway/core/provider-secrets";
 import { resolveDbConfig } from "../db/client";
 import { isManaged } from "../db/personas";
+import { bootImportGuardrails } from "../guardrails/boot-import";
 import { checkDiskPersonas } from "./disk-check";
 import {
   loadPersonaRegistry,
@@ -29,6 +30,8 @@ export type PersonaBootDeps = {
   isFilesystemTenant: (tenant: string) => Promise<boolean>;
   /** Stops on a SOUL.md with no agent.yaml; seeds a starter agent.yaml into a bare home. */
   checkDisk: () => { seeded?: string };
+  /** A bundle home's guardrails folder becomes the stored `file` set; a failure stops the boot. */
+  importBundleGuardrails: () => Promise<unknown>;
 };
 
 const defaultDeps: PersonaBootDeps = {
@@ -38,6 +41,7 @@ const defaultDeps: PersonaBootDeps = {
   loadFilesystem: () => setPersonaRegistry(loadPersonaRegistry()),
   isFilesystemTenant: async (tenant) => resolveDbConfig().dialect === "sqlite" || !(await isManaged(tenant)),
   checkDisk: () => checkDiskPersonas(),
+  importBundleGuardrails: () => bootImportGuardrails(),
 };
 
 export async function bootPersonaState(
@@ -53,6 +57,7 @@ export async function bootPersonaState(
   if (await deps.isFilesystemTenant("default")) {
     const { seeded } = deps.checkDisk();
     if (seeded) console.warn(`[persona] seeded a starter agent.yaml at ${seeded}: fill in who manages it before going live`);
+    await deps.importBundleGuardrails();
   }
   await deps.refresh("default");
   assertNoProviderRefsInMono(role, deps.withProvider());
