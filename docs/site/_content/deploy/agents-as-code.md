@@ -24,8 +24,8 @@ Either way, what a person reviews is what runs. Shared text and stage difference
 > | `soulInclude` fragments, stage patches (library, run by `slaude bundle`) | Available |
 > | Build info on `/healthz` and `slaude_build_info`, `SLAUDE_DEFAULT_PERSONA`, `SLAUDE_GUARDRAIL_STATE_DIR`, boot guardrail import | Available |
 > | `model`, `mcp`, `runsOn` and a `userToken` placeholder in an on-disk `agent.yaml` | Available |
-> | `slaude check` | In review (#282) |
-> | `slaude bundle` | In review (#283) |
+> | `slaude check` | Available |
+> | `slaude bundle` | Available (`--record` and `--verify-lock`: in review, #285) |
 > | `slaude promote`, `slaude status`, `slaude init`, CI templates | Planned |
 > | Sync-mode bundle, rollback to an older revision, box rules in `check`, box digests in the stage lock, plugin drift in `status` | Planned |
 
@@ -106,7 +106,7 @@ soulInclude: [conduct, escalation]
 
 Each name matches `^[a-z0-9][a-z0-9-]{0,40}$` and maps to `fragments/<name>.md`. At bundle time the resolved soul is the authored soul with trailing whitespace removed, then, for each name in the listed order, a blank line and the fragment. The `soulInclude` key is removed from the output, so what runs has no trace of it. A fragment is plain text: no nesting, at most 65,536 bytes, not empty, and it must not end inside an open code fence. A missing fragment, a name listed twice and an empty fragment are errors that name the persona and the fragment; a fragment no persona includes is a warning.
 
-Status: the resolver is available on `main` and runs when `slaude bundle` runs. `slaude bundle` itself is in review (#283).
+Status: the resolver is available on `main` and runs when `slaude bundle` runs. `slaude bundle` is available.
 
 ### Differences per stage: stage patches
 
@@ -124,7 +124,7 @@ Status: the resolver is available on `main` and runs when `slaude bundle` runs. 
 
 Any other key, including `mandate.global`, is an error that names the persona, the stage file and the key. A patch file that names no stage of `slaude.yaml` is refused. Shared environments are a gateway feature: a disk stage refuses them with a clear message instead of dropping them.
 
-Status: the patch resolver is available on `main` and runs when `slaude bundle` runs (in review, #283).
+Status: the patch resolver is available on `main` and runs when `slaude bundle` runs.
 
 ## Machines and locks
 
@@ -159,8 +159,8 @@ Status: planned. Today `slaude box check <dir>` and `slaude personas render . --
 | `slaude lock <repo>` | Pin plugin and skill refs to commit SHAs | Available |
 | `slaude validate` | Check every `agent.yaml` under `$SLAUDE_HOME` | Available |
 | `slaude guardrails import`, `slaude box check` | Store guardrails, validate boxes | Available |
-| `slaude check <repo>` | One offline gate over the whole tree: schema, compile, fragments, stage patches, guardrail parse, lock satisfaction and a secret-shape scan | In review (#282) |
-| `slaude bundle <repo> --stage <s>` | Resolve fragments and stage patches, validate, and write the hashed output to `.slaude/out/<stage>/` | In review (#283) |
+| `slaude check <repo>` | One offline gate over the whole tree: schema, compile, fragments, stage patches, guardrail parse, lock satisfaction and a secret-shape scan | Available |
+| `slaude bundle <repo> --stage <s>` | Resolve fragments and stage patches, validate, and write the hashed output to `.slaude/out/<stage>/` | Available |
 | `slaude promote <from> <to> [--verify <url>]` | Write the next stage's lock from the earlier one | Planned |
 | `slaude status [--url <base>]` | Compare a live process with its stage lock | Planned |
 | `slaude init` | Scaffold `slaude.yaml` and a first stage | Planned |
@@ -170,7 +170,7 @@ Status: planned. Today `slaude box check <dir>` and `slaude personas render . --
 
 ## The bundle
 
-Status: in review (#283). This section describes the design the command implements.
+Status: available on `main` for disk stages. Sync stages and boxes are planned. This section describes the design the command implements.
 
 `slaude bundle <repo> --stage <s>` resolves the tree for one stage and writes a deterministic directory with a content hash. In disk mode the output (`.slaude/out/<stage>/`) is a `$SLAUDE_HOME` overlay:
 
@@ -196,7 +196,7 @@ This part is available on `main`. `/healthz` keeps its three keys and gains a `b
 
 ## The stage lock
 
-Status: written by `slaude bundle --record` (in review, #283) and `slaude promote` (planned). The file format below is the design.
+Status: written by `slaude bundle --record` and `slaude promote` (in review, #285). The file format below is the design.
 
 `stages/<stage>.lock` records what a stage runs, as a digest and not a tag. A tag is a packaging detail of your pipeline and does not exist in sync mode.
 
