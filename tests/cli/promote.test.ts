@@ -78,3 +78,47 @@ describe("in-process paths", () => {
     expect(err).toEqual(["promote: refused"]);
   });
 });
+
+describe("--verify", () => {
+  const run = async (argv: string[], deps = {}) => {
+    const err: string[] = [];
+    const code = await main(argv, { out: () => {}, err: (s: string) => err.push(s), ...deps });
+    return { code, err: err.join("\n") };
+  };
+  const promote = { promote: (o: { live?: unknown }) => ({ lock: { bundle: "b", source: "s" }, file: "f", written: o.live !== undefined }) };
+  const fetchOf = (body: unknown) => async () => ({ ok: true, status: 200, json: async () => body });
+
+  test("the fetched build is handed to promote; unreachable is exit 3", async () => {
+    let seen: unknown;
+    const r = await run(["a", "b", "--verify", "http://x"], {
+      fetch: fetchOf({ build: { version: "1" } }),
+      promote: (o: { live?: unknown }) => ((seen = o.live), promote.promote(o)),
+    });
+    expect(r.code).toBe(0);
+    expect(seen).toMatchObject({ version: "1" });
+    const down = await run(["a", "b", "--verify", "http://x"], { fetch: async () => { throw new Error("refused"); }, ...promote });
+    expect(down.code).toBe(3);
+    expect(down.err).toContain("promote: cannot read http://x/healthz");
+  });
+
+  test("spawned: a live process that differs from uat.lock is refused (1), a matching one promotes", async () => {
+    const repo = copyFixture("agents-repo");
+    await runSlaude(["bundle", repo, "--stage", "uat", "--commit", SHA, "--record", "--runtime", IMG]);
+    const l = JSON.parse(readFileSync(join(repo, "stages", "uat.lock"), "utf8"));
+    const build = { version: l.runtime.version, image: IMG, stage: "uat", bundle: l.bundle, source: l.source, commit: l.commit, lock: l.lock, revision: null };
+    let body: unknown = { build: { ...build, bundle: `sha256:${"9".repeat(64)}` } };
+    const srv = Bun.serve({ port: 0, fetch: () => Response.json(body) });
+    try {
+      const url = `http://127.0.0.1:${srv.port}`;
+      const bad = await runSlaude(["promote", "uat", "prod", repo, "--verify", url]);
+      expect(bad.code).toBe(1);
+      expect(bad.stderr).toContain("bundle: live sha256:999");
+      expect(existsSync(join(repo, "stages", "prod.lock"))).toBe(false);
+      body = { build };
+      expect((await runSlaude(["promote", "uat", "prod", repo, "--verify", url])).code).toBe(0);
+      expect(existsSync(join(repo, "stages", "prod.lock"))).toBe(true);
+    } finally {
+      srv.stop(true);
+    }
+  });
+});

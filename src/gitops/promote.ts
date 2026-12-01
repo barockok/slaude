@@ -3,7 +3,8 @@
  * of the agents-as-code plan). Equality across stages is on the stage-independent
  * `source` hash plus runtime and box digests, never on the bundle hash, because a
  * stage with patches bundles differently from the stage it promotes from.
- * `promote --verify` and box digests come in later PRs.
+ * `promote --verify` checks a live process against the earlier stage's own lock.
+ * Box digests come in a later PR.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,6 +12,7 @@ import { join } from "node:path";
 import pkg from "../../package.json";
 import { BundleUsageError, buildBundle, sourceHash } from "./bundle";
 import { type Layout, readLayout } from "./layout";
+import { compareBuild, type LiveBuild, mismatchLines } from "./status";
 import { readStageLock, type StageLock, stageLockPath, writeStageLock } from "./stage-lock";
 
 /** `repository@sha256:...` as `--runtime` takes it. */
@@ -62,6 +64,8 @@ export interface PromoteOptions {
   from: string;
   to: string;
   dryRun?: boolean;
+  /** The live `<from>` process's build report: it must equal `stages/<from>.lock` before anything is written. */
+  live?: LiveBuild;
 }
 
 export interface PromoteResult {
@@ -83,6 +87,11 @@ export function promoteStage(opts: PromoteOptions): PromoteResult {
   const source = sourceHash(opts.repo);
   if (source !== fromLock.source) {
     throw new PromoteRefusal(`promote: the tree differs from what ${opts.from} ran (source ${source}, ${opts.from}.lock has ${fromLock.source}); check out commit ${fromLock.commit} or deliver this tree to ${opts.from} first`);
+  }
+
+  if (opts.live) {
+    const lines = mismatchLines(compareBuild(fromLock, opts.live));
+    if (lines.length) throw new PromoteRefusal(`promote: the live ${opts.from} process differs from stages/${opts.from}.lock:\n${lines.join("\n")}`);
   }
 
   const tmp = mkdtempSync(join(tmpdir(), "slaude-promote-"));
