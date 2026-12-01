@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import {
   manifestSchema,
   lockfileSchema,
+  lockfileV2Schema,
+  anyLockfileSchema,
   pluginEntry,
   skillEntry,
   knowledgeEntry,
@@ -460,5 +462,34 @@ describe("resolveSkillSlug", () => {
 
   test("throws when nothing to resolve from", () => {
     expect(() => resolveSkillSlug({})).toThrow();
+  });
+});
+
+describe("knowledge track", () => {
+  test("accepts track in place of ref", () => {
+    const r = manifestSchema.parse({ knowledge: [{ label: "k", git: "github:o/r", track: "main" }] });
+    expect(r.knowledge[0]!.track).toBe("main");
+  });
+  test("rejects both ref and track", () => {
+    expect(() => manifestSchema.parse({ knowledge: [{ label: "k", git: "github:o/r", ref: "a", track: "b" }] })).toThrow();
+  });
+  test("rejects git with neither, and track without git", () => {
+    expect(() => manifestSchema.parse({ knowledge: [{ label: "k", git: "github:o/r" }] })).toThrow();
+    expect(() => manifestSchema.parse({ knowledge: [{ label: "k", track: "main" }] })).toThrow();
+  });
+});
+
+describe("lockfileV2Schema", () => {
+  const v2 = { version: 2, manifest_sha256: "a".repeat(64), marketplaces: {}, skills: {}, knowledge: {} };
+  test("anyLockfileSchema reads both versions", () => {
+    expect(anyLockfileSchema.parse(v2).version).toBe(2);
+    expect(anyLockfileSchema.parse({ version: 1, generated_at: "2026-05-21T00:00:00Z" }).version).toBe(1);
+  });
+  test("version 2 needs manifest_sha256 and has no generated_at", () => {
+    expect(() => lockfileV2Schema.parse({ ...v2, manifest_sha256: "short" })).toThrow();
+    expect(() => lockfileV2Schema.parse({ version: 2 })).toThrow();
+  });
+  test("the version 1 schema still refuses version 2", () => {
+    expect(() => lockfileSchema.parse(v2)).toThrow();
   });
 });

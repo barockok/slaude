@@ -47,14 +47,16 @@ export const knowledgeEntry = z.object({
   label: z.string().min(1),
   git: gitUrl.optional(),
   ref: z.string().min(1).optional(),
+  /** A moving ref the entry follows (never frozen). Written in place of `ref`. */
+  track: z.string().min(1).optional(),
   path: z.string().min(1).optional(),
 }).refine(
   (e) => {
     const hasGit = !!e.git;
-    const hasRef = !!e.ref;
-    return hasGit === hasRef;
+    const refs = (e.ref ? 1 : 0) + (e.track ? 1 : 0);
+    return hasGit ? refs === 1 : refs === 0;
   },
-  { message: "knowledge must have git+ref (git-backed) or neither (local). Mixed git/ref is invalid." },
+  { message: "knowledge must have git plus exactly one of ref or track (git-backed), or none of them (local)." },
 );
 export type KnowledgeEntry = z.infer<typeof knowledgeEntry>;
 
@@ -168,3 +170,32 @@ export const lockfileSchema = z.object({
   slaude_knowledge: slaudeKnowledgeLock.optional(),
 });
 export type Lockfile = z.infer<typeof lockfileSchema>;
+
+// Version 2 is written only by `slaude lock`: no timestamp (so the file is
+// reproducible), the hash of the manifest it satisfies, and a commit SHA for
+// every plugin and skill. A marketplace plugin entry stays an object so a
+// version 1 reader's shape is kept; its fields are not recorded.
+const marketplaceEntryLockV2 = z.object({
+  sha: z.string().length(40),
+  plugins: z.record(z.string(), z.object({ version: z.string().optional(), subdir: z.string().optional() })),
+});
+const knowledgeLockV2 = z.object({
+  git: z.string(),
+  ref: z.string().optional(),
+  track: z.string().optional(),
+  sha: z.string().length(40),
+  path: z.string().optional(),
+});
+
+export const lockfileV2Schema = z.object({
+  version: z.literal(2),
+  manifest_sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  marketplaces: z.record(z.string(), marketplaceEntryLockV2).default({}),
+  skills: z.record(z.string(), skillLock).default({}),
+  knowledge: z.record(z.string(), knowledgeLockV2).default({}),
+});
+export type LockfileV2 = z.infer<typeof lockfileV2Schema>;
+
+/** Either lock version. `lockfileSchema` stays version 1 for the writers that rewrite it in place. */
+export const anyLockfileSchema = z.union([lockfileSchema, lockfileV2Schema]);
+export type AnyLockfile = z.infer<typeof anyLockfileSchema>;
