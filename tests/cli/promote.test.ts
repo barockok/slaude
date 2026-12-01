@@ -47,7 +47,7 @@ describe("main", () => {
   const run = async (argv: string[], deps = {}) => {
     const out: string[] = [];
     const err: string[] = [];
-    const code = await main(argv, { out: (s: string) => out.push(s), err: (s: string) => err.push(s), ...deps });
+    const code = await main(argv, { compileBoxes: async () => ({}), out: (s: string) => out.push(s), err: (s: string) => err.push(s), ...deps });
     return { code, out: out.join("\n"), err: err.join("\n") };
   };
   test("usage problems exit 2", async () => {
@@ -73,7 +73,7 @@ describe("in-process paths", () => {
   test("PromoteRefusal exits 1", async () => {
     const { PromoteRefusal } = await import("../../src/gitops/promote");
     const err: string[] = [];
-    const code = await main(["a", "b"], { promote: () => { throw new PromoteRefusal("promote: refused"); }, err: (s: string) => err.push(s) });
+    const code = await main(["a", "b"], { compileBoxes: async () => ({}), promote: () => { throw new PromoteRefusal("promote: refused"); }, err: (s: string) => err.push(s) });
     expect(code).toBe(1);
     expect(err).toEqual(["promote: refused"]);
   });
@@ -82,7 +82,7 @@ describe("in-process paths", () => {
 describe("--verify", () => {
   const run = async (argv: string[], deps = {}) => {
     const err: string[] = [];
-    const code = await main(argv, { out: () => {}, err: (s: string) => err.push(s), ...deps });
+    const code = await main(argv, { compileBoxes: async () => ({}), out: () => {}, err: (s: string) => err.push(s), ...deps });
     return { code, err: err.join("\n") };
   };
   const promote = { promote: (o: { live?: unknown }) => ({ lock: { bundle: "b", source: "s" }, file: "f", written: o.live !== undefined }) };

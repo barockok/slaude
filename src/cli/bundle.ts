@@ -2,6 +2,7 @@
 // Exit codes: 0 ok, 1 a check failed, 2 usage or unreadable input.
 import { parseArgs } from "node:util";
 import { BundleCheckError, BundleUsageError, bundleStage, type BundleResult, type SyncBundleResult } from "../gitops/bundle";
+import { assertRealDigests, StandInDigestError } from "../gitops/box-digests";
 import { checkRecordable, recordStageLock, verifyStageLock } from "../gitops/promote";
 
 const USAGE = "usage: slaude bundle <repo> --stage <s> [--out <dir>] [--commit <sha>] [--check | --no-push] [--committed-at <iso>] [--json] [--record [--runtime <image@sha256:...>] | --verify-lock]";
@@ -47,7 +48,8 @@ export async function main(argv: string[], deps: BundleDeps = {}): Promise<numbe
       ...(v.check ? { check: true } : {}), ...(v["no-push"] ? { noPush: true } : {}), ...(v["committed-at"] ? { committedAt: v["committed-at"] } : {}),
     });
     for (const w of r.warnings) err(`warning: ${w}`);
-    if (record) recordStageLock({ repo, stage, commit: commit ?? null, ...(parsed.values.runtime ? { runtime: parsed.values.runtime } : {}), manifest: r.manifest });
+    // The digests come from the sync bundle's own box compile, so --check and --no-push give stand-ins, which are refused.
+    if (record) recordStageLock({ repo, stage, commit: commit ?? null, boxes: assertRealDigests("boxDigests" in r ? r.boxDigests : {}), ...(parsed.values.runtime ? { runtime: parsed.values.runtime } : {}), manifest: r.manifest });
     if (verifyLock) {
       const problems = verifyStageLock(repo, stage, r.manifest.hash);
       if (problems.length) throw new BundleCheckError(problems);
@@ -61,6 +63,10 @@ export async function main(argv: string[], deps: BundleDeps = {}): Promise<numbe
     if (e instanceof BundleCheckError) {
       if (parsed.values.json) out(JSON.stringify({ ok: false, stage, errors: e.problems }, null, 2));
       for (const p of e.problems) err(`bundle: ${p}`);
+      return 1;
+    }
+    if (e instanceof StandInDigestError) {
+      err(`bundle: ${e.message}`);
       return 1;
     }
     err(`bundle: ${e instanceof Error ? e.message : String(e)}`);

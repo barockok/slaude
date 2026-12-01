@@ -267,6 +267,8 @@ export function buildBundle(opts: BundleOptions): BundleResult {
 /** The result of a sync bundle: the usual result plus the payload it wrote to `<out>/payload.json`. */
 export interface SyncBundleResult extends BundleResult {
   payloadFile: string;
+  /** Box name to `repository@sha256:...` as compiled for the payload (stand-in digests under --check or --no-push). Empty without boxes. */
+  boxDigests: Record<string, string>;
 }
 
 /**
@@ -318,6 +320,7 @@ export async function buildSyncBundle(opts: BundleOptions): Promise<SyncBundleRe
   const files = listFiles(out);
 
   let payload: ReturnType<typeof renderDir>;
+  const boxDigests: Record<string, string> = {};
   try {
     let boxes: Awaited<ReturnType<typeof compileBoxes>> | undefined;
     if (withBoxes) {
@@ -329,6 +332,7 @@ export async function buildSyncBundle(opts: BundleOptions): Promise<SyncBundleRe
       });
       if (boxes.unpushed.length) warnings.push(`not pushed, so this payload is for a dry run only and must not be deployed (its image digests are stand-ins): ${boxes.unpushed.join(", ")}`);
     }
+    for (const b of boxes?.boxes ?? []) boxDigests[b.name] = b.image;
     payload = renderDir(out, { revision: opts.commit, committedAt }, undefined, (w) => warnings.push(...w), boxes?.boxes);
   } catch (e) {
     rmSync(out, { recursive: true, force: true });
@@ -354,7 +358,7 @@ export async function buildSyncBundle(opts: BundleOptions): Promise<SyncBundleRe
     files,
   };
   writeBundleManifest(out, manifest);
-  return { out, manifest, warnings, payloadFile };
+  return { out, manifest, warnings, payloadFile, boxDigests };
 }
 
 /** One entry for the command line: the stage's delivery mode decides which bundle is built. */
