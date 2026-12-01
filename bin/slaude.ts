@@ -113,6 +113,10 @@ switch (sub) {
     entry = "src/cli/promote.ts";
     rest = argv.slice(1);
     break;
+  case "status":
+    entry = "src/cli/status.ts";
+    rest = argv.slice(1);
+    break;
   case "-h":
   case "--help":
     console.log(
@@ -136,7 +140,8 @@ switch (sub) {
         "  slaude env list [--tenant <id>] | unbind-shared (--tenant <id> | --all-tenants) (--dry-run | --apply)  shared environments: bound threads, and the rollback step to rc.21",
         "  slaude lock <repo> [--machine <label>] [--update [<id>]] [--check]  pin plugin and skill refs to commit SHAs in machines/<label>/slaude.lock",
         "  slaude bundle <repo> --stage <s> [--out <dir>] [--commit <sha>] [--json]  resolve one disk stage into a $SLAUDE_HOME overlay with .bundle.json",
-        "  slaude promote <from> <to> [<repo>] [--dry-run]  write stages/<to>.lock from stages/<from>.lock when the tree is what <from> ran",
+        "  slaude promote <from> <to> [<repo>] [--verify <url>] [--dry-run]  write stages/<to>.lock from stages/<from>.lock when the tree is what <from> ran",
+        "  slaude status [<repo>] [--stage <s>] (--url <base> | --home <dir>) [--strict] [--json]  compare a live process or a home with stages/<s>.lock, and report plugin drift",
         "  slaude memory-places move [--apply] [--persona <name>]  copy the pages that belong to one memory place out of the persona's slice (dry run by default; originals are kept)",
         "  slaude domain slice-tombstone add|remove|list  revoke a user-slice name (or *) from the memory union",
         "",

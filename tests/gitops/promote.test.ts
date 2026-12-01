@@ -106,3 +106,34 @@ describe("promote", () => {
     expect(() => promoteStage({ repo, from: "uat", to: "prod" })).toThrow("stages/uat.lock is not valid JSON");
   });
 });
+
+describe("promote --verify (live from stage)", () => {
+  const liveOf = (l: { runtime: { version: string; image: string | null }; bundle: string; source: string; commit: string; lock: string | null }, over: Record<string, string | null> = {}) => ({
+    version: l.runtime.version, image: l.runtime.image, stage: "uat", bundle: l.bundle, source: l.source, commit: l.commit, lock: l.lock, revision: null, ...over,
+  });
+
+  test("a matching live process lets the promote write", () => {
+    const repo = copyFixture("agents-repo");
+    record(repo, IMG);
+    const l = readStageLock(repo, "uat")!;
+    expect(promoteStage({ repo, from: "uat", to: "prod", live: liveOf(l) }).written).toBe(true);
+  });
+
+  test("a differing live process is refused, every field listed, nothing written", () => {
+    const repo = copyFixture("agents-repo");
+    record(repo, IMG);
+    const l = readStageLock(repo, "uat")!;
+    const live = liveOf(l, { version: "0.0.1", bundle: `sha256:${"9".repeat(64)}`, lock: null });
+    let msg = "";
+    try {
+      promoteStage({ repo, from: "uat", to: "prod", live });
+    } catch (e) {
+      expect(e).toBeInstanceOf(PromoteRefusal);
+      msg = (e as Error).message;
+    }
+    expect(msg).toContain("version: live 0.0.1, lock ");
+    expect(msg).toContain(`bundle: live sha256:${"9".repeat(64)}, lock ${l.bundle}`);
+    expect(msg).toContain("lock: live not reported");
+    expect(existsSync(join(repo, "stages", "prod.lock"))).toBe(false);
+  });
+});
