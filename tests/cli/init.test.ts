@@ -161,7 +161,10 @@ describe("CI templates", () => {
     expect(text).toContain("slaude check .");
     expect(text).toContain("slaude bundle . --stage uat --out .slaude/out/uat --verify-lock");
     expect(text).toContain("slaude bundle . --stage prod --out .slaude/out/prod --verify-lock");
-    expect(Object.keys(doc.jobs)).toEqual(["check", "deliver-uat", "deliver-prod"]);
+    expect(Object.keys(doc.jobs)).toEqual(["check", "deliver-uat", "deliver-prod", "promote-prod"]);
+    expect(text).toContain("slaude promote uat prod . --verify");
+    expect(text).toContain('slaude status . --stage prod --url "${{ vars.STAGE_URL_PROD }}"');
+    expect(doc.on.workflow_dispatch.inputs.promote).toBeDefined();
     expect(doc.jobs["deliver-uat"].if).toContain("refs/heads/main");
     expect(text).toContain("upload-artifact");
     expect(text).not.toContain("/deploy/v1");
@@ -176,6 +179,8 @@ describe("CI templates", () => {
     expect(text).toContain("secrets.DEPLOY_TOKEN_PROD");
     expect(text).toContain("vars.GATEWAY_URL_UAT");
     expect(doc.jobs["deliver-prod"].environment).toBe("prod");
+    expect(text).toContain('--committed-at "$(git log -1 --format=%cI)"');
+    expect(text).toContain("sync-stage bundle");
   });
 
   test("Bitbucket pipelines, disk and sync: valid YAML, the three calls, path conditions", () => {
@@ -191,6 +196,8 @@ describe("CI templates", () => {
       expect(main.map((s: any) => s.step.deployment ?? "check")).toEqual(["check", "uat", "prod"]);
       expect(text.includes("/deploy/v1/tenants/default/personas")).toBe(mode === "sync");
       expect(text.includes("artifacts:")).toBe(mode === "disk");
+      expect(doc.pipelines.custom["promote-prod"][0].step.script[0]).toContain("slaude promote uat prod .");
+      expect(text).toContain('slaude status . --stage uat --url "$STAGE_URL"');
     }
   });
 
@@ -209,5 +216,59 @@ describe("slaude init through the launcher", () => {
     const b = await runSlaude(["init", dir]);
     expect(b.code).toBe(2);
     expect(b.stderr).toContain("already exists");
+  });
+});
+
+describe("the scaffold against the real commands", () => {
+  const MANAGED = (text: string): string =>
+    text
+      .replace("# access:\n#   manager:", "access:\n  manager:")
+      .replace("#   approvers:\n#     - {", "  approvers:\n    - {")
+      .replace("#   channels:\n#     trusted:", "  channels:\n    trusted:")
+      .replace('# mandate:\n#   global:', "mandate:\n  global:");
+  const SHA = "0123456789abcdef0123456789abcdef01234567";
+
+  test("the shipped machine lock is what `slaude lock` writes", async () => {
+    const { runSlaude } = await import("../helpers/agents-repo");
+    const dir = join(root, "lk");
+    expect((await runSlaude(["init", dir])).code).toBe(0);
+    expect((await runSlaude(["lock", dir, "--check"])).code).toBe(0);
+  });
+
+  test("a fresh scaffold fails check only until a manager and mandate are set", async () => {
+    const { runSlaude } = await import("../helpers/agents-repo");
+    const dir = join(root, "fresh");
+    await runSlaude(["init", dir]);
+    const r = await runSlaude(["check", dir]);
+    expect(r.code).toBe(1);
+    expect(r.stdout + r.stderr).toContain("manager");
+    expect(r.stdout + r.stderr).not.toContain("slaude.lock");
+  });
+
+  test("disk: after the documented first steps check, bundle, record, verify-lock, promote and status all pass", async () => {
+    const { runSlaude } = await import("../helpers/agents-repo");
+    const dir = join(root, "flow");
+    await runSlaude(["init", dir]);
+    const persona = join(dir, "personas/default/agent.yaml");
+    writeFileSync(persona, MANAGED(readFileSync(persona, "utf8")));
+    expect((await runSlaude(["check", dir])).code).toBe(0);
+    const outDir = join(dir, ".slaude/out/uat");
+    expect((await runSlaude(["bundle", dir, "--stage", "uat", "--out", outDir])).code).toBe(0);
+    expect(existsSync(join(outDir, ".bundle.json"))).toBe(true);
+    expect((await runSlaude(["bundle", dir, "--stage", "uat", "--out", outDir, "--verify-lock"])).code).toBe(1);
+    expect((await runSlaude(["bundle", dir, "--stage", "uat", "--record", "--commit", SHA])).code).toBe(0);
+    expect((await runSlaude(["bundle", dir, "--stage", "uat", "--out", outDir, "--verify-lock"])).code).toBe(0);
+    expect((await runSlaude(["promote", "uat", "prod", dir])).code).toBe(0);
+    expect((await runSlaude(["bundle", dir, "--stage", "prod", "--out", join(dir, ".slaude/out/prod"), "--verify-lock"])).code).toBe(0);
+    expect((await runSlaude(["status", dir, "--stage", "uat", "--home", outDir])).code).toBe(0);
+  });
+
+  test("sync: check passes once a manager and mandate are set", async () => {
+    const { runSlaude } = await import("../helpers/agents-repo");
+    const dir = join(root, "syncflow");
+    await runSlaude(["init", dir, "--mode", "sync"]);
+    const persona = join(dir, "personas/default/agent.yaml");
+    writeFileSync(persona, MANAGED(readFileSync(persona, "utf8")));
+    expect((await runSlaude(["check", dir])).code).toBe(0);
   });
 });

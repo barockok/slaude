@@ -13,6 +13,7 @@ import {
   BITBUCKET_FILE,
   CONDUCT_FRAGMENT,
   GITHUB_WORKFLOW_FILE,
+  MACHINE_LOCK,
   MANIFEST_JSON,
   MCP_JSON,
   STARTER_PERSONA_YAML,
@@ -95,6 +96,7 @@ export async function main(argv: string[], deps: InitDeps = {}): Promise<number>
   if (args.mode === "disk") {
     files["machines/main/slaude.json"] = MANIFEST_JSON;
     files["machines/main/mcp.json"] = MCP_JSON;
+    files["machines/main/slaude.lock"] = MACHINE_LOCK;
   }
   if (args.ci === "github") files[GITHUB_WORKFLOW_FILE] = githubWorkflow(args.mode, args.stages, image);
   if (args.ci === "bitbucket") files[BITBUCKET_FILE] = bitbucketPipelines(args.mode, args.stages, image);
