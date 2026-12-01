@@ -5,6 +5,13 @@ description: Keep personas in a git repository and sync them to a gateway deploy
 
 # Personas as code
 
+> **Where this page fits.** [Agents as code](agents-as-code.md) is the guide
+> for managing agents from one repository tree, in disk mode (a single process
+> reads a bundle) or sync mode (a gateway takes a sync). This page is the
+> reference for sync mode: the `/deploy` endpoint, the gateway's tokens, the
+> payload, shared environments and CI. The `agent.yaml` format and references
+> below apply to both modes.
+
 On Postgres (`SLAUDE_DB=pg`, a real server or PGLite) a git repository can be
 the source of truth for personas: souls, Slack identity, model, user token and
 MCP config. A CI job posts the repository's contents to the gateway; the
@@ -572,66 +579,10 @@ what was extracted.
 
 ## An agent.yaml on disk
 
-A deployment that keeps its personas in `$SLAUDE_HOME` (no sync) can use the same
-file. `$SLAUDE_HOME/agent.yaml` defines the default persona and
-`personas/<name>/agent.yaml` a named one. It compiles with the same parser as a
-synced file, so nothing about the persona goes through extraction: access,
-mandates, skills and proactive settings are read from the file as written.
-
-```sh
-SLAUDE_HOME=/path/to/home bun run personas migrate default
-SLAUDE_HOME=/path/to/home bun run personas migrate sam --out ./migrated
-```
-
-`migrate` turns a SOUL.md persona into an agent.yaml beside it and moves SOUL.md
-to `SOUL.md.pre-agent-yaml`, because the loader refuses both together. With
-`--out <dir>` it writes a copy under `<dir>` and touches nothing else (use it to
-migrate a copy that lives in a repository). `--keep-soul` leaves SOUL.md where it
-is. It never overwrites an agent.yaml, and if SOUL.md cannot be moved it removes the file it wrote.
-
-What it does so the persona behaves as before:
-
-- A SOUL.md persona inherits the access fields it leaves out (managers,
-  channel lists, approvers) from the default persona. An agent.yaml persona
-  inherits nothing, so migration writes the inherited values into the file.
-- The global `## Proactive` section becomes the `proactive` key (`read`,
-  `watch`, `quietHours`, `maxPerDay`, `enabled`). `Wake`, `Highest` and `Cooldown`
-  have no key, and dropping them would loosen the persona, so a soul that sets
-  one is refused unless you pass `--allow-loss`.
-- A named persona that lists its own trusted or public channels is warned: a
-  SOUL.md persona's knowledge scope and trust classes came from the default
-  persona's lists, an agent.yaml persona's come from its own. Access added at
-  runtime with `/soul` is not in the file; only what the soul text says is written.
-- Before writing, it compiles the file and compares access, mandates and
-  proactive settings with what the soul read. A difference stops the migration
-  with the field named, and nothing is written.
-- It refuses a soul that holds a secret-shaped value. A persona's Slack user
-  token stays in `config.json` (or a `${PERSONA_*}` placeholder in the file), which may sit beside the file along with `mcp.json` when the file sets no `mcp`.
-
-A file on disk may set `model`, `mcp`, `runsOn` and `userToken`:
-
-- `model` is the persona's default model (it wins over `SLAUDE_MODEL` for that
-  persona). A file that omits it behaves as before.
-- `mcp` (a `.mcp.json`-shaped object) is used in place of
-  `personas/<name>/mcp.json`; setting both is refused. For the default persona it
-  is merged with the machine-level `$SLAUDE_HOME/.mcp.json`, and a server name in
-  both is refused. `${VAR}` placeholders expand as they do in `.mcp.json` (gateway-only variables, `PERSONA_*` included, stay as written).
-- `runsOn` is accepted and ignored (a persona on disk has no node label); boot
-  prints a warning.
-- `userToken` must be a single `${PERSONA_*}` placeholder, read from the process
-  environment at boot. A literal token is refused, an unset variable is named, and
-  a token set in both `agent.yaml` and `config.json` is refused. The default
-  persona does not post as a user, so it cannot set one.
-
-`provider`, `memory.kbSources` and `memory.background` are still refused: the
-process refuses to start and says where each one lives instead (the environment,
-or the installed knowledge bases). The Slack id may stay in `config.json`.
-A malformed file stops
-the process at boot with the persona and key named, because skipping the persona
-would let its name fall through to the default persona. A `SOUL.md` with no
-`agent.yaml` beside it stops the gateway and mono at boot (a managed tenant is
-unaffected: its personas come from the database), and the message names
-`personas migrate`. A fresh home gets a starter `agent.yaml`.
+A deployment that keeps its personas in `$SLAUDE_HOME` instead of syncing them
+uses the same file. That path, including `personas migrate`, the keys a file on
+disk may set and the boot errors, moved to
+[Agents as code](agents-as-code.md#an-agentyaml-on-disk).
 
 ## Runtime overrides
 

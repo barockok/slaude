@@ -11,6 +11,8 @@ to install. It does **not** make a configured cluster safe to roll back: older
 code ignores the new settings, and ignoring them changes behaviour. This page
 says what changes, and how to roll back without being surprised by it.
 
+For an agents repository, rolling back what a stage runs means reverting the commit that changed `stages/<stage>.lock`; see [Agents as code](agents-as-code.md#rollback).
+
 ## Upgrade order
 
 **Gateways first, then nodes**, for every release in the series and for every
