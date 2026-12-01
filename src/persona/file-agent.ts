@@ -51,7 +51,7 @@ const ELSEWHERE: Record<string, string> = {
 /** Files that hold the same things as agent.yaml and so cannot sit beside it. */
 const COVERED = ["SOUL.md", "persona.yaml"] as const;
 
-export function readFileAgent(dir: string, name: string, environ: Record<string, string | undefined> = process.env): FileAgent | null {
+export function readFileAgent(dir: string, name: string, environ: Record<string, string | undefined> = process.env, isDefault: boolean = name === "default"): FileAgent | null {
   const file = join(dir, AGENT_YAML);
   if (!existsSync(file)) return null;
   const beside = COVERED.filter((f) => existsSync(join(dir, f)));
@@ -73,14 +73,14 @@ export function readFileAgent(dir: string, name: string, environ: Record<string,
     }
   }
   // The default persona's machine-level file is `.mcp.json`, so `mcp.json` only conflicts for a named one.
-  if (spec.mcp !== undefined && name !== "default" && existsSync(join(dir, "mcp.json"))) {
+  if (spec.mcp !== undefined && !isDefault && existsSync(join(dir, "mcp.json"))) {
     throw new PayloadError(`persona '${name}': ${AGENT_YAML} mcp cannot sit beside mcp.json; keep the servers in one place`);
   }
   const warnings = [...compiled.warnings];
   if (spec.runsOn !== undefined) warnings.push(`persona '${name}': ${AGENT_YAML} runsOn is ignored for a persona on disk`);
   let userToken: string | undefined;
   if (spec.userToken !== undefined) {
-    if (name === "default") throw new PayloadError(`persona 'default': ${AGENT_YAML} userToken is not used: the default persona does not post as a user`);
+    if (isDefault) throw new PayloadError(`persona '${name}': ${AGENT_YAML} userToken is not used: the default persona does not post as a user`);
     if (!PERSONA_PLACEHOLDER_ONLY.test(spec.userToken)) {
       throw new PayloadError(`persona '${name}': ${AGENT_YAML} userToken must be a \${PERSONA_*} placeholder in a file on disk`);
     }
