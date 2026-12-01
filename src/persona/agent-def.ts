@@ -138,6 +138,7 @@ export function parseAgentYaml(name: string, text: string): CompiledAgent {
     if (ref.kind === "selector") return fail(path, "is a selector, which is not a reference to one record and cannot be used here");
     return fail(path, `uses the '${refScheme(ref)}' scheme, which cannot be resolved yet: records for it arrive in a later release, so for now write a slack: reference`);
   };
+  if ("soulInclude" in doc) fail("soulInclude", "is resolved by slaude bundle; this file has not been bundled");
   // Shape (keys, types, patterns, lengths, nulls) is the schema's; see agent-schema.ts.
   const checked = AgentSchema.safeParse(doc);
   if (!checked.success) {

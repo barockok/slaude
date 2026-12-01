@@ -23,18 +23,12 @@ describe("resolveStage", () => {
     expect(r.personas.map((p) => p.name)).toEqual(["ana", "default"]);
     expect(r.personas[0]!.agentYaml).toBe(readFileSync(join(dir, "personas", "ana", "agent.yaml"), "utf8"));
     expect(r.personas[0]!.included).toEqual([]);
-    expect(r.warnings).toEqual([]);
+    expect(r.warnings).toEqual(["fragment 'conduct' is not included by any persona"]);
   });
 
   test("an unknown stage names the stages", () => {
     const dir = plainRepo();
     expect(() => resolveStage(dir, readLayout(dir), "qa")).toThrow("stage 'qa' is not in slaude.yaml (stages: uat, prod)");
-  });
-
-  test("soulInclude is not supported yet", () => {
-    const dir = copyFixture("agents-repo");
-    rmSync(join(dir, "personas", "ana", "stages"), { recursive: true });
-    expect(() => resolveStage(dir, readLayout(dir), "uat")).toThrow("persona 'ana': soulInclude is not supported yet");
   });
 
   test("a stages folder is not supported yet", () => {

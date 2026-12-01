@@ -1,14 +1,15 @@
 /**
  * Turns the authored tree into what one stage runs.
  *
- * Foundation step: each `personas/<name>/agent.yaml` is copied unchanged. A
- * `soulInclude` key or a `stages/` folder is refused until the steps that resolve
- * them (fragments, stage patches) exist, so nothing is silently dropped.
+ * Each `personas/<name>/agent.yaml` is copied, with `soulInclude` resolved into the
+ * soul (fragments.ts). A `stages/` folder is refused until stage patches exist, so
+ * nothing is silently dropped.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { parse } from "yaml";
+import { parse, stringify } from "yaml";
 import { PERSONA_NAME_RE } from "../persona/sync/payload";
+import { includeFragments, readFragments, unusedFragmentWarnings } from "./fragments";
 import type { Layout } from "./layout";
 
 export interface ResolvedPersona {
@@ -34,21 +35,30 @@ export function resolveStage(repo: string, layout: Layout, stage: string): Resol
         .filter((n) => !n.startsWith(".") && statSync(join(root, n)).isDirectory())
         .sort()
     : [];
+  const fragments = readFragments(repo);
+  const usedFragments = new Set<string>();
   const personas: ResolvedPersona[] = names.map((name) => {
     if (!PERSONA_NAME_RE.test(name)) throw new Error(`persona '${name}': a persona folder is named ${PERSONA_NAME_RE.source}`);
     const dir = join(root, name);
     const file = join(dir, "agent.yaml");
     if (!existsSync(file)) throw new Error(`persona '${name}': no agent.yaml in personas/${name}`);
-    const agentYaml = readFileSync(file, "utf8");
+    let agentYaml = readFileSync(file, "utf8");
     let doc: unknown;
     try {
       doc = parse(agentYaml);
     } catch (e) {
       throw new Error(`persona '${name}': agent.yaml is not valid YAML: ${e instanceof Error ? e.message.split("\n")[0] : String(e)}`);
     }
-    if (doc && typeof doc === "object" && "soulInclude" in doc) throw new Error(`persona '${name}': soulInclude is not supported yet`);
+    let included: string[] = [];
+    if (doc && typeof doc === "object" && "soulInclude" in doc) {
+      const { soulInclude, ...rest } = doc as Record<string, unknown>;
+      const soul = includeFragments(name, rest.soul, soulInclude, fragments);
+      included = soulInclude as string[];
+      included.forEach((n) => usedFragments.add(n));
+      agentYaml = stringify({ ...rest, soul }, { lineWidth: 0 });
+    }
     if (existsSync(join(dir, "stages"))) throw new Error(`persona '${name}': stages/ is not supported yet`);
-    return { name, agentYaml, included: [] };
+    return { name, agentYaml, included };
   });
-  return { personas, warnings: [] };
+  return { personas, warnings: unusedFragmentWarnings(fragments, usedFragments) };
 }
