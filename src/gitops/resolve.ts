@@ -2,8 +2,8 @@
  * Turns the authored tree into what one stage runs.
  *
  * Each `personas/<name>/agent.yaml` is copied, with `soulInclude` resolved into the
- * soul (fragments.ts). A `stages/` folder is refused until stage patches exist, so
- * nothing is silently dropped.
+ * soul (fragments.ts) first, then the stage's patch (`stages/<stage>.yaml`, see
+ * stage-patch.ts) applied to that text.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -11,6 +11,7 @@ import { parse, stringify } from "yaml";
 import { PERSONA_NAME_RE } from "../persona/sync/payload";
 import { includeFragments, readFragments, unusedFragmentWarnings } from "./fragments";
 import type { Layout } from "./layout";
+import { stagePatchedYaml } from "./stage-patch";
 
 export interface ResolvedPersona {
   name: string;
@@ -57,7 +58,7 @@ export function resolveStage(repo: string, layout: Layout, stage: string): Resol
       included.forEach((n) => usedFragments.add(n));
       agentYaml = stringify({ ...rest, soul }, { lineWidth: 0 });
     }
-    if (existsSync(join(dir, "stages"))) throw new Error(`persona '${name}': stages/ is not supported yet`);
+    agentYaml = stagePatchedYaml({ dir, persona: name, stage, stages: layout.stages.map((s) => s.name), authored: agentYaml }) ?? agentYaml;
     return { name, agentYaml, included };
   });
   return { personas, warnings: unusedFragmentWarnings(fragments, usedFragments) };

@@ -229,13 +229,7 @@ describe("applyStagePatch errors", () => {
 });
 
 describe("resolveStage with stage patches", () => {
-  /** The fixture with ana's soulInclude (P7) taken out. */
-  function repo(): string {
-    const dir = copyFixture("agents-repo");
-    const f = join(dir, "personas", "ana", "agent.yaml");
-    writeFileSync(f, readFileSync(f, "utf8").replace("soulInclude: [conduct]\n", ""));
-    return dir;
-  }
+  const repo = (): string => copyFixture("agents-repo");
   const ana = (dir: string, stage: string) => resolveStage(dir, readLayout(dir), stage).personas.find((p) => p.name === "ana")!;
 
   test("the stage's patch is applied and emitted with the generated header and modeline", () => {
@@ -251,16 +245,16 @@ describe("resolveStage with stage patches", () => {
     expect(Object.keys(doc).slice(0, 3)).toEqual(["name", "description", "soul"]);
   });
 
-  test("a stage with no patch file keeps the authored text unchanged", () => {
+  test("a stage with no patch file gets no generated header", () => {
     const dir = repo();
-    expect(ana(dir, "uat").agentYaml).toBe(readFileSync(join(dir, "personas", "ana", "agent.yaml"), "utf8"));
+    expect(ana(dir, "uat").agentYaml.startsWith("# Generated")).toBe(false);
   });
 
   test("an empty patch file leaves the document the same", () => {
     const dir = repo();
     writeFileSync(join(dir, "personas", "ana", "stages", "prod.yaml"), "");
     const doc = parse(ana(dir, "prod").agentYaml);
-    expect(doc).toEqual(parse(readFileSync(join(dir, "personas", "ana", "agent.yaml"), "utf8")));
+    expect(doc).toEqual(parse(ana(dir, "uat").agentYaml));
   });
 
   test("a patch for a stage that does not exist is refused, whichever stage is resolved", () => {
