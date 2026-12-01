@@ -4,7 +4,7 @@
  * prefix or token would leave nodes one misrouted handler away from rewriting
  * identity.
  *
- *   POST /deploy/v1/tenants/:tenant/personas[?dryRun=1][&strict=1]
+ *   POST /deploy/v1/tenants/:tenant/personas[?dryRun=1][&strict=1][&allowOlder=1]
  *
  * SLAUDE_DEPLOY_TOKEN applies or previews; SLAUDE_DEPLOY_PREVIEW_TOKEN previews
  * only (dryRun=1). A dry run makes no model call. strict=1 refuses (422, listing
@@ -83,6 +83,7 @@ export function createDeployApi(opts: DeployApiOptions) {
       const report = await runSync(tenant, raw, {
         dryRun,
         strict: url.searchParams.get("strict") === "1",
+        allowOlder: url.searchParams.get("allowOlder") === "1",
         by: "pipeline",
         env: (opts.env ?? (() => process.env))(),
         ...(opts.liveLabels ? { liveLabels: opts.liveLabels } : {}),

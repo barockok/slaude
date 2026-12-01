@@ -13,6 +13,8 @@ export type HealthDeps = {
    *  the gateway role only (never node or mono; see deployHandlerForRole); it 404s every path while neither
    *  SLAUDE_DEPLOY_TOKEN nor SLAUDE_DEPLOY_PREVIEW_TOKEN is set. */
   deploy?: (req: Request) => Promise<Response | null>;
+  /** The revision the gateway's persona sync last applied (null: none yet). Reported as `build.revision`; absent off a gateway. */
+  syncRevision?: () => Promise<string | null>;
   /** Optional persona-memory migration handler (GatewayHandle.fetchBrainImport).
    *  Mounted for mono and gateway, never node (see brainImportHandlerForRole); it
    *  404s every path while SLAUDE_BRAIN_IMPORT_TOKEN is unset. */
@@ -39,6 +41,18 @@ export function deployHandlerForRole(
   handler: (req: Request) => Promise<Response | null>,
 ): ((req: Request) => Promise<Response | null>) | undefined {
   return role === "gateway" ? handler : undefined;
+}
+
+/** `build.revision` for a gateway: the stored sync revision of the default tenant. A read failure reports none, never an error. */
+export function syncRevisionForRole(role: string, read: () => Promise<{ revision: string } | null>): (() => Promise<string | null>) | undefined {
+  if (role !== "gateway") return undefined;
+  return async () => {
+    try {
+      return (await read())?.revision ?? null;
+    } catch {
+      return null;
+    }
+  };
 }
 
 /**
@@ -76,7 +90,7 @@ export function healthRoutes(deps: HealthDeps, startedAt = Date.now()) {
         status: "ok",
         uptime_ms: Date.now() - startedAt,
         sessions_live: deps.liveSessions(),
-        build: getBuildInfo(),
+        build: deps.syncRevision ? { ...getBuildInfo(), revision: await deps.syncRevision() } : getBuildInfo(),
       });
     }
     if (url.pathname === "/metrics") {

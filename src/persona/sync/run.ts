@@ -177,6 +177,8 @@ export async function runSync(
     installedKbSources?: () => string[];
     /** Refuse a sync whose references would create a record (listing them). Default off. */
     strict?: boolean;
+    /** `?allowOlder=1`: accept a payload older than the live revision. Needs SLAUDE_DEPLOY_ALLOW_OLDER=on as well. */
+    allowOlder?: boolean;
     /** Test seam: the key pair a new environment definition gets. */
     generateKey?: (name: string) => RemoteKeyPair;
   },
@@ -290,8 +292,11 @@ export async function runSync(
   // Fail a stale payload before spending any model call. applySync's
   // transactional compare-and-set remains the authority; this is a fast path.
   const live = await syncState(tenant);
+  // A rollback needs both the gateway switch (default off) and the request flag; either alone changes nothing.
+  const rollbackAllowed = opts.allowOlder === true && flag(opts.env.SLAUDE_DEPLOY_ALLOW_OLDER, false, false);
   if (live && live.committedAt > Date.parse(payload.committedAt)) {
-    throw new SyncFailure(409, `a newer revision is live (${live.revision})`);
+    if (!rollbackAllowed) throw new SyncFailure(409, `a newer revision is live (${live.revision})`);
+    warnings.push(`this sync rolls back from revision ${live.revision} to ${payload.revision}`);
   }
 
   // Both layers, read once each. Desired is what the merge compares against;
@@ -351,7 +356,7 @@ export async function runSync(
   if (allIgnored.length) {
     console.warn(`[persona-sync] ignored unknown payload fields tenant=${tenant}: ${capPaths(allIgnored).join(", ")}`);
   }
-  const meta = { revision: payload.revision, committedAt: Date.parse(payload.committedAt), by: opts.by };
+  const meta = { revision: payload.revision, committedAt: Date.parse(payload.committedAt), by: opts.by, ...(rollbackAllowed ? { allowOlder: true } : {}) };
 
   // References the personas carry: planned now (read only) so a refusal or a
   // strict failure applies nothing, created in applySync's transaction later.

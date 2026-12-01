@@ -136,3 +136,25 @@ personal environment of nobody, so it falls back to local).
 
 If `SLAUDE_REMOTE` is off on the gateway, a thread still bound to a shared machine
 is refused rather than run on the server; unbinding clears that too.
+
+## Pinning an older revision in sync mode
+
+A gateway refuses a `/deploy` payload whose `committedAt` is older than the live revision (a 409, "a newer revision
+is live"). That is the right default: a pipeline that replays an old job must not overwrite a newer deploy. To go back
+on purpose, re-deliver the older commit's payload. This is allowed only when both of these are true:
+
+- the gateway runs with `SLAUDE_DEPLOY_ALLOW_OLDER=on` (default `off`; a value that is not a switch spelling stops the gateway at boot);
+- the request is `POST /deploy/v1/tenants/<tenant>/personas?allowOlder=1`, with the deploy token as always (the preview token can only preview).
+
+With only one of them the request is refused exactly as it is today, with the same message. Turn the switch on for
+the rollback and off again afterwards.
+
+An accepted rollback writes the audit action `persona.sync.rollback` (actor, tenant, and both revisions) in the same
+database transaction as the change: if the audit row cannot be written, the rollback does not happen. The live
+revision then reads as the older one (`GET /healthz`, `build.revision`). The `/deploy` response carries a warning
+naming both revisions. A request with `?allowOlder=1` whose payload is not older behaves as a normal sync.
+
+A rollback never lowers a version counter. The box set and the guardrail set are signed, versioned records with a
+high-water mark; rolling back writes the older content as a new, higher version, and the marks only rise.
+`slaude bundle <repo> --stage <sync stage> --commit <older sha> --committed-at <that commit's time>` builds the older
+payload (`payload.json`) from the older commit of the agents repository.

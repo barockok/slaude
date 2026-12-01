@@ -16,6 +16,7 @@ target/
 .vscode/
 .env*.swp
 coverage/
+coverage-pg/
 data/
 verify-data/
 .env.verify
