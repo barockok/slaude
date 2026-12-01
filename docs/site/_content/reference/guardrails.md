@@ -403,6 +403,19 @@ file under `$SLAUDE_HOME/guardrails` is created on the first write; on
 Postgres the master key is required. A deployment with no guardrails never
 reads or creates the key, so it boots on a read-only `$SLAUDE_HOME` as before.
 
+**Keeping the state out of the source folder.** The key file and the mark file
+live in `$SLAUDE_HOME/guardrails` by default. When that folder is a checkout or
+a read-only image layer, set `SLAUDE_GUARDRAIL_STATE_DIR` to a writable
+directory on the state volume. The first start with the variable set copies the
+legacy `.hmac-key` and `.high-water.json` into it (the key must survive, or the
+stored set stops verifying; a mark already in the new directory is raised to the
+old one, never lowered), logs it, and leaves the old files. The file tools are
+refused under both directories. Unset the variable to go back: the old files
+are still there, but copy `.high-water.json` back first if the mark was raised
+in the new directory. On a read-only home with neither the variable nor
+`SLAUDE_MASTER_KEY`, the error names both. For a single process the simplest
+default is `SLAUDE_MASTER_KEY`: no key file is then written at all.
+
 A whole signed set can still be replayed (an older manifest with its rows) or
 deleted (no manifest at all). A **high-water mark** closes that: the highest
 manifest version seen, kept in the process, in a file beside the key
