@@ -241,6 +241,8 @@ const under = (p: string, dir: string) => p === dir || p.startsWith(dir.endsWith
 export interface ProtectedPaths {
   /** $SLAUDE_HOME/guardrails */
   guardrailsDir: string;
+  /** More directories refused like guardrailsDir (the state directory, when it differs from the default). */
+  extraDirs?: string[];
   /** The sqlite database file (its -wal, -shm and -journal siblings too). */
   dbFile: string | null;
   /** The signing key file when there is no master key (default: `.hmac-key` in guardrailsDir). */
@@ -264,7 +266,7 @@ function absolute(target: string, cwd: string): string[] {
 export function isProtectedPath(target: string, cwd: string, p: ProtectedPaths): boolean {
   const n = norm(p);
   const candidates = absolute(target, cwd).map(n);
-  const dirs = [p.guardrailsDir, realish(p.guardrailsDir)].map(n);
+  const dirs = [p.guardrailsDir, ...(p.extraDirs ?? [])].flatMap((d) => [d, realish(d)]).map(n);
   const dbs = (p.dbFile ? [p.dbFile, realish(p.dbFile)].flatMap((f) => [f, `${f}-wal`, `${f}-shm`, `${f}-journal`]) : []).map(n);
   return candidates.some((c) => dirs.some((d) => under(c, d)) || dbs.includes(c));
 }
@@ -272,12 +274,12 @@ export function isProtectedPath(target: string, cwd: string, p: ProtectedPaths):
 /** Whether a read of `target` reaches the signing key: the key file itself, or a search rooted in the guardrails folder. */
 export function readsKey(target: string, cwd: string, p: ProtectedPaths, search: boolean): boolean {
   const n = norm(p);
-  const keyFile = p.keyFile ?? resolve(p.guardrailsDir, ".hmac-key");
-  const keys = [keyFile, realish(keyFile)].map(n);
+  const keyFiles = p.keyFile ? [p.keyFile] : [p.guardrailsDir, ...(p.extraDirs ?? [])].map((d) => resolve(d, ".hmac-key"));
+  const keys = keyFiles.flatMap((k) => [k, realish(k)]).map(n);
   const candidates = absolute(target, cwd).map(n);
   if (candidates.some((c) => keys.includes(c))) return true;
   if (!search) return false;
-  const dirs = [p.guardrailsDir, realish(p.guardrailsDir)].map(n);
+  const dirs = [p.guardrailsDir, ...(p.extraDirs ?? [])].flatMap((d) => [d, realish(d)]).map(n);
   return candidates.some((c) => dirs.some((d) => under(c, d)));
 }
 

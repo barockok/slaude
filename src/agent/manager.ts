@@ -70,7 +70,7 @@ import { HOOK_IDS, tagHook } from "./hook-tags";
 import { aliasNames, approveMatcherTimeoutSec, deliveryTurnAllowance, guardrailFilesHook, ownerGuardrailsHook, type ApproveOutcome, type ApproveRequest, type OwnerApproval } from "../guardrails/hooks";
 import { guidanceText, type SessionGuardrails } from "../guardrails/resolve";
 import type { FiringEvent } from "../guardrails/audit";
-import { GUARDRAILS_DIR } from "../guardrails/integrity";
+import { GUARDRAILS_DIR, guardrailProtectedDirs } from "../guardrails/integrity";
 import { isProactiveWorkspace, WorkspaceClaims } from "./workspace-claim";
 import { addTokens, PROVISIONAL_OUTPUT_TOKENS, tokensFromUsage, type ModelTokens, type ModelUsageRow, type TokenCounts } from "../background/prices";
 
@@ -2096,7 +2096,7 @@ export class AgentManager extends EventEmitter {
     });
     const guardrailFiles = guardrailFilesHook(
       () => row.working_dir,
-      () => ({ guardrailsDir: GUARDRAILS_DIR, dbFile: dbDialect() === "sqlite" ? paths.db : null }),
+      () => ({ guardrailsDir: GUARDRAILS_DIR, extraDirs: guardrailProtectedDirs().filter((d) => d !== GUARDRAILS_DIR), dbFile: dbDialect() === "sqlite" ? paths.db : null }),
     );
     // CC plugins installed via `bun run install-deps`. Without this, the SDK
     // ignores the enabledPlugins entry in settings.json (it only reads
