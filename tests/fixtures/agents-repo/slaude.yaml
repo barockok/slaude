@@ -1,0 +1,4 @@
+version: 1
+stages:
+  - { name: uat, mode: disk, machine: main }
+  - { name: prod, mode: disk, machine: main, promotesFrom: uat }
