@@ -196,18 +196,21 @@ export async function personaByName(
   return { desired, effective: mergeEffective(desired, ovs.map((o): Override => ({ field: o.field, value: JSON.parse(decrypt(o.value)) }))) };
 }
 
+/** What a sync records about itself. */
+export type SyncMeta = {
+  revision: string; committedAt: number; by: string;
+  /**
+   * Accept a revision older than the live one (a rollback). Set only by runSync, after the gateway switch
+   * SLAUDE_DEPLOY_ALLOW_OLDER and the request flag both said yes. A real step back writes one
+   * `persona.sync.rollback` audit row in this transaction, so the change and its record commit or fail together.
+   */
+  allowOlder?: boolean;
+};
+
 export async function applySync(
   tenant: string,
   rows: DesiredPersona[],
-  meta: {
-    revision: string; committedAt: number; by: string;
-    /**
-     * Accept a revision older than the live one (a rollback). Set only by runSync, after the gateway switch
-     * SLAUDE_DEPLOY_ALLOW_OLDER and the request flag both said yes. A real step back writes one
-     * `persona.sync.rollback` audit row in this transaction, so the change and its record commit or fail together.
-     */
-    allowOlder?: boolean;
-  },
+  meta: SyncMeta,
   /** References the personas carry; missing records are created in this transaction, in state declared. */
   refs?: { uses: RefUse[]; workspaces: string[] },
   /** Written in the same transaction (environment definitions); a throw rolls the personas back too. */
@@ -228,6 +231,7 @@ export async function applySync(
       ? await tx.one<{ revision: string; committed_at: number }>(
         `SELECT revision, committed_at FROM persona_sync_state WHERE tenant_id = ?${tx.dialect === "pg" ? " FOR UPDATE" : ""}`, [tenant])
       : null;
+    const stale = meta.allowOlder ? "" : "WHERE persona_sync_state.committed_at <= excluded.committed_at";
     const claimed = await tx.query<{ tenant_id: string }>(
       `INSERT INTO persona_sync_state (tenant_id, revision, committed_at, synced_at, synced_by, override_version)
        VALUES (?, ?, ?, ?, ?, 1)
@@ -235,7 +239,7 @@ export async function applySync(
          revision = excluded.revision, committed_at = excluded.committed_at,
          synced_at = excluded.synced_at, synced_by = excluded.synced_by,
          override_version = persona_sync_state.override_version + 1
-       ${meta.allowOlder ? "" : "WHERE persona_sync_state.committed_at <= excluded.committed_at"}
+       ${stale}
        RETURNING tenant_id`,
       [tenant, meta.revision, meta.committedAt, now, meta.by]);
     if (!claimed.length) {
