@@ -2,18 +2,19 @@ import { describe, expect, test, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, writeFileSync, mkdirSync, chmodSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHash } from "node:crypto";
 import {
   readBuildInfo,
   initBuildInfo,
   getBuildInfo,
-  bundleTreeHash,
+  bundlePrefix,
   __resetBuildInfoForTests,
 } from "../src/build-info";
 import { metrics } from "../src/metrics";
+import { listFiles, sha256Hex, treeHash } from "../src/gitops/canonical";
+import { writeBundleManifest } from "../src/gitops/bundle-manifest";
 import pkg from "../package.json";
 
-const sha = (b: string | Uint8Array) => createHash("sha256").update(b).digest("hex");
+const sha = sha256Hex;
 let home: string;
 const logs: string[] = [];
 
@@ -33,11 +34,12 @@ function bundleHome(files: Record<string, { body: string; exec?: boolean }>, ove
     version: 1,
     stage: "uat",
     mode: "disk",
-    hash: bundleTreeHash("uat", "disk", entries),
+    hash: treeHash(bundlePrefix("uat", "disk"), entries),
     source: "sha256:" + "a".repeat(64),
     commit: "c".repeat(40),
     slaude: "0.46.0",
     machine: "main",
+    defaultPersona: "default",
     lock: null,
     personas: ["default"],
     guardrails: [],
@@ -91,6 +93,31 @@ describe("readBuildInfo", () => {
     expect(b.source).toBe(m.source);
     expect(b.commit).toBe(m.commit);
     expect(b.lock).toBeNull();
+  });
+
+  test("a manifest written with the gitops helpers verifies", () => {
+    mkdirSync(join(home, "personas/ana"), { recursive: true });
+    writeFileSync(join(home, "agent.yaml"), "name: default\n");
+    writeFileSync(join(home, "personas/ana/agent.yaml"), "name: ana\n");
+    const files = listFiles(home);
+    writeBundleManifest(home, {
+      version: 1,
+      stage: "prod",
+      mode: "disk",
+      hash: treeHash(bundlePrefix("prod", "disk"), files),
+      source: "sha256:" + "b".repeat(64),
+      commit: null,
+      slaude: "0.46.0",
+      machine: "main",
+      defaultPersona: null,
+      lock: null,
+      personas: ["ana", "default"],
+      guardrails: [],
+      files,
+    });
+    const b = readBuildInfo({ home, env: {} });
+    expect(b.bundle_verified).toBe(true);
+    expect(b.stage).toBe("prod");
   });
 
   test("lock is the hash of slaude.lock bytes", () => {

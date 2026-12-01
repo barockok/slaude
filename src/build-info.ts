@@ -1,9 +1,10 @@
-import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, normalize } from "node:path";
 import pkg from "../package.json";
 import { SLAUDE_HOME } from "./config/home";
 import { m } from "./metrics";
+import { sha256Hex, treeHash, type TreeEntry } from "./gitops/canonical";
+import { bundleManifestPath, readBundleManifest, type BundleManifest } from "./gitops/bundle-manifest";
 
 /**
  * What this process is running, reported on /healthz (`build`) and as the
@@ -31,17 +32,9 @@ export type BuildInfo = {
 
 export type BundleVerifyMode = "report" | "enforce" | "off";
 
-type Entry = { path: string; sha256: string; mode: string };
-
-const sha256Hex = (b: Uint8Array | string) => createHash("sha256").update(b).digest("hex");
-
-/** Hash of a bundle's file list: `slaude-bundle/1`, the stage and the mode, then one line per file in path order. */
-export function bundleTreeHash(stage: string, mode: string, entries: readonly Entry[]): string {
-  const lines = [...entries]
-    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
-    .map((e) => `${e.sha256} ${e.mode} ${e.path}\n`)
-    .join("");
-  return "sha256:" + sha256Hex(`slaude-bundle/1\n${stage}\n${mode}\n${lines}`);
+/** The prefix of a bundle's tree hash (see section 2a of the plan); the one hash definition lives in gitops/canonical. */
+export function bundlePrefix(stage: string, mode: string): string {
+  return `slaude-bundle/1\n${stage}\n${mode}`;
 }
 
 function verifyMode(env: Record<string, string | undefined>): BundleVerifyMode {
@@ -51,40 +44,17 @@ function verifyMode(env: Record<string, string | undefined>): BundleVerifyMode {
   throw new Error(`SLAUDE_BUNDLE_VERIFY must be report, enforce or off (got '${raw}')`);
 }
 
-type Manifest = {
-  stage: string;
-  mode: string;
-  hash: string;
-  source: string | null;
-  commit: string | null;
-  files: Entry[];
-};
-
-function readManifest(file: string): Manifest | null {
+function readManifest(home: string): BundleManifest | null {
   try {
-    const j = JSON.parse(readFileSync(file, "utf8"));
-    const files = j?.files;
-    if (typeof j?.hash !== "string" || typeof j?.stage !== "string" || typeof j?.mode !== "string") return null;
-    if (!Array.isArray(files)) return null;
-    for (const f of files) {
-      if (typeof f?.path !== "string" || typeof f?.sha256 !== "string" || typeof f?.mode !== "string") return null;
-    }
-    return {
-      stage: j.stage,
-      mode: j.mode,
-      hash: j.hash,
-      source: typeof j.source === "string" ? j.source : null,
-      commit: typeof j.commit === "string" ? j.commit : null,
-      files,
-    };
+    return readBundleManifest(home);
   } catch {
     return null;
   }
 }
 
 /** Recompute the listed files once. Returns the first problem, or null when all match. */
-function verifyBundle(home: string, mf: Manifest): string | null {
-  const actual: Entry[] = [];
+function verifyBundle(home: string, mf: BundleManifest): string | null {
+  const actual: TreeEntry[] = [];
   for (const f of mf.files) {
     const rel = normalize(f.path);
     if (isAbsolute(rel) || rel.startsWith("..")) return `${f.path}: path leaves the home`;
@@ -97,12 +67,12 @@ function verifyBundle(home: string, mf: Manifest): string | null {
     } catch {
       return `${f.path}: missing`;
     }
-    const entry = { path: f.path, sha256: sha256Hex(bytes), mode: exec ? "x" : "-" };
+    const entry: TreeEntry = { path: f.path, sha256: sha256Hex(bytes), mode: exec ? "x" : "-" };
     if (entry.sha256 !== f.sha256) return `${f.path}: content differs from the bundle`;
     if (entry.mode !== f.mode) return `${f.path}: mode differs from the bundle`;
     actual.push(entry);
   }
-  if (bundleTreeHash(mf.stage, mf.mode, actual) !== mf.hash) return "the file list does not match the recorded hash";
+  if (treeHash(bundlePrefix(mf.stage, mf.mode), actual) !== mf.hash) return "the file list does not match the recorded hash";
   return null;
 }
 
@@ -135,9 +105,9 @@ export function readBuildInfo(opts: ReadOpts = {}): BuildInfo {
       /* unreadable lock reports as absent */
     }
   }
-  const manifestFile = join(home, ".bundle.json");
+  const manifestFile = bundleManifestPath(home);
   if (!existsSync(manifestFile)) return info;
-  const mf = readManifest(manifestFile);
+  const mf = readManifest(home);
   if (!mf) {
     if (mode === "enforce") throw new Error(`${manifestFile} is not a readable bundle manifest (SLAUDE_BUNDLE_VERIFY=enforce)`);
     return info;
