@@ -606,12 +606,27 @@ What it does so the persona behaves as before:
   proactive settings with what the soul read. A difference stops the migration
   with the field named, and nothing is written.
 - It refuses a soul that holds a secret-shaped value. A persona's Slack user
-  token stays in `config.json`, which may sit beside the file along with `mcp.json`.
+  token stays in `config.json` (or a `${PERSONA_*}` placeholder in the file), which may sit beside the file along with `mcp.json` when the file sets no `mcp`.
 
-A file on disk cannot set `model`, `mcp`, `runsOn`, `provider`, `memory.kbSources`,
-`memory.background` or `userToken` yet; the process refuses to start and says
-where each one lives instead (the model from `SLAUDE_MODEL`, MCP servers from
-`mcp.json`, the token and Slack id from `config.json`). A malformed file stops
+A file on disk may set `model`, `mcp`, `runsOn` and `userToken`:
+
+- `model` is the persona's default model (it wins over `SLAUDE_MODEL` for that
+  persona). A file that omits it behaves as before.
+- `mcp` (a `.mcp.json`-shaped object) is used in place of
+  `personas/<name>/mcp.json`; setting both is refused. For the default persona it
+  is merged with the machine-level `$SLAUDE_HOME/.mcp.json`, and a server name in
+  both is refused. `${VAR}` placeholders expand as they do in `.mcp.json` (gateway-only variables, `PERSONA_*` included, stay as written).
+- `runsOn` is accepted and ignored (a persona on disk has no node label); boot
+  prints a warning.
+- `userToken` must be a single `${PERSONA_*}` placeholder, read from the process
+  environment at boot. A literal token is refused, an unset variable is named, and
+  a token set in both `agent.yaml` and `config.json` is refused. The default
+  persona does not post as a user, so it cannot set one.
+
+`provider`, `memory.kbSources` and `memory.background` are still refused: the
+process refuses to start and says where each one lives instead (the environment,
+or the installed knowledge bases). The Slack id may stay in `config.json`.
+A malformed file stops
 the process at boot with the persona and key named, because skipping the persona
 would let its name fall through to the default persona. A `SOUL.md` with no
 `agent.yaml` beside it stops the gateway and mono at boot (a managed tenant is

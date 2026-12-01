@@ -445,6 +445,8 @@ export class DisallowedVarError extends PayloadError {
 }
 
 export { PERSONA_VAR_PREFIX };
+/** A value that is exactly one `${PERSONA_*}` placeholder and nothing else. */
+export const PERSONA_PLACEHOLDER_ONLY = /^\$\{PERSONA_[A-Z0-9_]+\}$/;
 const ALLOWED_VAR_RE = PERSONA_VAR_RE;
 const VAR_RE = /\$\{([A-Z0-9_]+)\}/g;
 const INVALID_VAR_RE = /\$\{[^}]*\}/;

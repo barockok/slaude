@@ -71,7 +71,9 @@ function fileAgentPersona(name: string, configPath: string, a: FileAgent): Perso
   const slackUserId = a.slackUserId ?? (typeof cfg?.slackUserId === "string" ? cfg.slackUserId : "");
   if (!slackUserId) throw new Error(`persona '${name}': no Slack user: set slackUserId in agent.yaml or config.json`);
   const slackApiUrl = env.slack.apiUrl();
-  const userToken = typeof cfg?.userToken === "string" && cfg.userToken ? cfg.userToken : undefined;
+  const cfgToken = typeof cfg?.userToken === "string" && cfg.userToken ? cfg.userToken : undefined;
+  if (a.userToken && cfgToken) throw new Error(`persona '${name}': userToken is set in both agent.yaml and config.json; keep it in one place`);
+  const userToken = a.userToken ?? cfgToken;
   return {
     name,
     slackUserId,
@@ -80,6 +82,8 @@ function fileAgentPersona(name: string, configPath: string, a: FileAgent): Perso
     outClient: userToken ? new WebClient(userToken, slackApiUrl ? { slackApiUrl } : undefined) : null,
     soulJson: a.soulJson,
     definition: a.definition,
+    ...(a.model !== undefined ? { model: a.model } : {}),
+    ...(a.mcp !== undefined ? { mcp: a.mcp } : {}),
   };
 }
 
@@ -185,7 +189,23 @@ function loadFileDefault(): DefaultPersonaFields | null {
   const a = readFileAgent(paths.home, "default");
   if (!a) return null;
   for (const w of a.warnings) console.warn(`[persona] ${w}`);
-  return { model: null, mcp: null, definition: a.definition, soulJson: a.soulJson, soulMd: a.soulMd };
+  if (a.mcp !== undefined) refuseMcpClash(a.mcp);
+  return { model: a.model ?? null, mcp: a.mcp ?? null, definition: a.definition, soulJson: a.soulJson, soulMd: a.soulMd };
+}
+
+/** The default persona's agent.yaml mcp merges with the machine `.mcp.json`; a server in both is refused. */
+function refuseMcpClash(fileMcp: unknown): void {
+  const machine = join(paths.home, ".mcp.json");
+  if (!existsSync(machine)) return;
+  let theirs: string[];
+  try {
+    theirs = Object.keys((JSON.parse(readFileSync(machine, "utf8")) as { mcpServers?: object }).mcpServers ?? {});
+  } catch { return; } // an unreadable machine file is reported where it is loaded
+  for (const server of Object.keys((fileMcp as { mcpServers?: object } | null)?.mcpServers ?? {})) {
+    if (theirs.includes(server)) {
+      throw new Error(`persona 'default': agent.yaml mcp server '${server}' is also in .mcp.json; a server may be defined in one place only`);
+    }
+  }
 }
 
 export function loadPersonaRegistry(): PersonaRegistry {
@@ -326,11 +346,15 @@ export function livePersona(name: string, r: PersonaRegistry = getPersonaRegistr
  * The model a session of persona `name` (undefined = the default persona)
  * defaults to on a MANAGED tenant: its effective model — the git value or a
  * runtime override — or null when it sets none (the caller falls back to
- * SLAUDE_MODEL). Undefined on a filesystem registry, where personas carry no
- * model and a session keeps the model its row was created with.
+ * SLAUDE_MODEL). On a filesystem registry: the model of an agent.yaml that sets
+ * one, else undefined (a session keeps the model its row was created with).
  */
 export function managedPersonaModel(name: string | undefined, r: PersonaRegistry = getPersonaRegistry()): string | null | undefined {
-  if (!r.isManaged()) return undefined;
+  if (!r.isManaged()) {
+    // A filesystem persona has a model only when its agent.yaml sets one.
+    const own = !name || name === "default" ? r.defaultPersona?.()?.model : r.lookupByName(name)?.model;
+    return own ?? undefined;
+  }
   if (!name || name === "default") return r.defaultPersona?.()?.model ?? null;
   return r.lookupByName(name)?.model ?? null;
 }

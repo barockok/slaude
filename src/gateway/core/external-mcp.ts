@@ -150,6 +150,9 @@ export function privateOverrides(
 /** Load + parse `~/.slaude/.mcp.json` (global) or `~/.slaude/personas/<name>/mcp.json`
  *  (per-persona). Missing file → empty result. */
 export function loadExternalMcp(personaName?: string): ExternalMcp {
+  // A persona on disk whose agent.yaml carries `mcp` uses it in place of mcp.json.
+  const inFile = personaName ? fileAgentMcp(personaName) : undefined;
+  if (inFile !== undefined) return parseExternalMcp(structuredClone(inFile));
   const f = personaName
     ? join(paths.personas, personaName.toLowerCase(), "mcp.json")
     : join(paths.home, ".mcp.json");
@@ -160,6 +163,12 @@ export function loadExternalMcp(personaName?: string): ExternalMcp {
     console.error(`[mcp] failed to load ${f}:`, err);
     return { servers: {}, privateServices: [] };
   }
+}
+
+/** The `mcp` an agent.yaml on disk set for a named persona, as written; undefined when it has none. */
+function fileAgentMcp(personaName: string): unknown {
+  const r = getPersonaRegistry();
+  return r.isManaged() ? undefined : r.lookupByName(personaName)?.mcp ?? undefined;
 }
 
 // ── the MCP bridge's source of server configs (WS-C §4.2) ───────────────────
@@ -309,7 +318,17 @@ export function sessionExternalMcp(
   registry: PersonaRegistry = getPersonaRegistry(),
 ): ExternalMcp {
   const named = personaId && personaId !== "default" ? personaId : undefined;
-  if (!registry.isManaged()) return named ? loadExternalMcp(named) : globalMcp;
+  if (!registry.isManaged()) {
+    if (named) return loadExternalMcp(named);
+    // A default agent.yaml's own servers sit beside the machine-level ones (a clash is refused at boot).
+    const own = registry.defaultPersona?.()?.mcp;
+    if (own == null) return globalMcp;
+    const mine = parseExternalMcp(structuredClone(own));
+    return {
+      servers: { ...globalMcp.servers, ...mine.servers },
+      privateServices: [...new Set([...globalMcp.privateServices, ...mine.privateServices])],
+    };
+  }
   if (named) {
     const mcp = registry.lookupByName(named)?.mcp;
     return mcp ? fromEffective(mcp) : { servers: {}, privateServices: [] };
