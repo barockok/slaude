@@ -97,8 +97,16 @@ switch (sub) {
     entry = "src/cli/validate.ts";
     rest = argv.slice(1);
     break;
+  case "check":
+    entry = "src/cli/check.ts";
+    rest = argv.slice(1);
+    break;
   case "lock":
     entry = "src/cli/lock.ts";
+    rest = argv.slice(1);
+    break;
+  case "bundle":
+    entry = "src/cli/bundle.ts";
     rest = argv.slice(1);
     break;
   case "-h":
@@ -117,11 +125,13 @@ switch (sub) {
         "  slaude personas migrate|render|export ...  convert, render or export persona definitions (same as bun run personas)",
         "  slaude install [--update] [--frozen] [--check]  install the dependencies declared in slaude.json (same as bun run install-deps)",
         "  slaude validate       check every agent.yaml under $SLAUDE_HOME (same as bun run validate-soul)",
+        "  slaude check <repo> [--stage <s>] [--json]  check an agents repository offline, every stage or one",
         "  slaude guardrails import <dir> [--prune] [--dry-run] [--repair]  store GUARDRAIL.md folders as owner guardrails",
         "  slaude box check <dir>  validate every boxes/<name>/box.yaml of a deploy repository",
         "  slaude domain reconcile [--dry-run] [--json]  backfill and repair users, bindings and boundaries",
         "  slaude env list [--tenant <id>] | unbind-shared (--tenant <id> | --all-tenants) (--dry-run | --apply)  shared environments: bound threads, and the rollback step to rc.21",
         "  slaude lock <repo> [--machine <label>] [--update [<id>]] [--check]  pin plugin and skill refs to commit SHAs in machines/<label>/slaude.lock",
+        "  slaude bundle <repo> --stage <s> [--out <dir>] [--commit <sha>] [--json]  resolve one disk stage into a $SLAUDE_HOME overlay with .bundle.json",
         "  slaude memory-places move [--apply] [--persona <name>]  copy the pages that belong to one memory place out of the persona's slice (dry run by default; originals are kept)",
         "  slaude domain slice-tombstone add|remove|list  revoke a user-slice name (or *) from the memory union",
         "",

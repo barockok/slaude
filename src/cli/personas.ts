@@ -241,6 +241,83 @@ function claim(reg: Map<string, string>, name: string, origin: string): void {
   reg.set(name, origin);
 }
 
+/**
+ * What is wrong with an MCP config that was already parsed, as phrases that follow the file name
+ * (`<file> <problem>`). Empty when nothing is. Never quotes a value. Used by export (which refuses
+ * the first problem) and by `slaude check` (which lists all of them).
+ */
+export function mcpProblems(cfg: unknown): string[] {
+  if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) return ["is not a JSON object"];
+  const c = cfg as Record<string, any>;
+  const out: string[] = [];
+  for (const k of Object.keys(c)) {
+    if (!TOP_KEYS.has(k)) out.push(`has unknown top-level key '${k}' — export cannot tell whether it holds a secret; remove it first`);
+  }
+  if (c.privateServices !== undefined && (!Array.isArray(c.privateServices) || c.privateServices.some((n: unknown) => typeof n !== "string"))) {
+    out.push("privateServices is not a list of server names");
+  }
+  const servers = c.mcpServers;
+  if (servers !== undefined && (!servers || typeof servers !== "object" || Array.isArray(servers))) {
+    out.push("mcpServers is not an object");
+    return out;
+  }
+  for (const [server, def] of Object.entries<any>(servers ?? {})) {
+    const bad = (why: string): void => {
+      out.push(`server '${server}' ${why}`);
+    };
+    if (!def || typeof def !== "object" || Array.isArray(def)) {
+      bad("is not an object");
+      continue;
+    }
+    // One problem per server, the first found, in the order export has always checked them.
+    const first = (): void => {
+      for (const k of Object.keys(def)) {
+        if (!SERVER_KEYS.has(k)) return bad(`has unknown key '${k}' — export cannot tell whether it holds a secret; remove it or move it into headers/env first`);
+      }
+      if (def.type !== undefined && typeof def.type !== "string") return bad("type is not a string");
+      if (def.url !== undefined) {
+        if (typeof def.url !== "string") return bad("url is not a string");
+        let path = def.url as string;
+        let carries = false;
+        try {
+          const u = new URL(def.url);
+          carries = !!(u.username || u.password || u.search || u.hash);
+          path = u.pathname;
+        } catch {
+          carries = /[@?#]/.test(def.url);
+        }
+        if (carries) return bad("url carries credentials (userinfo, query string or fragment) — move the secret into a header first");
+        if (looksLikeToken(path)) return bad("url path looks like it carries a token — move the secret into a header first");
+      }
+      if (def.command !== undefined) {
+        if (typeof def.command !== "string") return bad("command is not a string");
+        if (SECRET_ARG_RE.test(def.command) || looksLikeToken(def.command)) {
+          return bad("command looks like it carries a credential — move it into env as a placeholder first");
+        }
+      }
+      if (def.args !== undefined) {
+        if (!Array.isArray(def.args)) return bad("args is not a list — cannot be exported safely");
+        const args: unknown[] = def.args;
+        const risky = args.some((a, i) =>
+          typeof a !== "string" ||
+          SECRET_ARG_RE.test(a) || looksLikeToken(a) ||
+          (SECRET_FLAG_RE.test(a) && i + 1 < args.length && !String(args[i + 1]).startsWith("-")));
+        if (risky) return bad("has args that look like a credential — move it into env as a placeholder first");
+      }
+      for (const field of ["headers", "env"]) {
+        const m = def[field];
+        if (m === undefined) continue;
+        if (!m || typeof m !== "object" || Array.isArray(m)) return bad(`${field} is not an object — cannot be exported safely`);
+        for (const [k, v] of Object.entries(m)) {
+          if (typeof v !== "string") return bad(`${field}.${k} is not a string — cannot be exported safely`);
+        }
+      }
+    };
+    first();
+  }
+  return out;
+}
+
 /** Rewrite literal credentials in MCP config to placeholders; never keeps the original value. */
 function scrubMcp(persona: string, file: string, raw: string, reg: Map<string, string>, argsServers: string[]): string {
   let cfg: any;
@@ -250,69 +327,14 @@ function scrubMcp(persona: string, file: string, raw: string, reg: Map<string, s
     // Deliberately no parser message: it can quote file content.
     throw new PayloadError(`persona '${persona}': ${file} is not valid JSON`);
   }
-  const fail = (why: string): never => {
-    throw new PayloadError(`persona '${persona}': ${file} ${why}`);
-  };
-  if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) fail("is not a JSON object");
-  for (const k of Object.keys(cfg)) {
-    if (!TOP_KEYS.has(k)) fail(`has unknown top-level key '${k}' — export cannot tell whether it holds a secret; remove it first`);
-  }
-  if (cfg.privateServices !== undefined && (!Array.isArray(cfg.privateServices) || cfg.privateServices.some((n: unknown) => typeof n !== "string"))) {
-    fail("privateServices is not a list of server names");
-  }
-  const servers = cfg.mcpServers;
-  if (servers !== undefined && (!servers || typeof servers !== "object" || Array.isArray(servers))) {
-    fail("mcpServers is not an object");
-  }
-  for (const [server, def] of Object.entries<any>(servers ?? {})) {
-    const bad = (why: string): never => fail(`server '${server}' ${why}`);
-    if (!def || typeof def !== "object" || Array.isArray(def)) bad("is not an object");
-    for (const k of Object.keys(def)) {
-      if (!SERVER_KEYS.has(k)) bad(`has unknown key '${k}' — export cannot tell whether it holds a secret; remove it or move it into headers/env first`);
-    }
-    if (def.type !== undefined && typeof def.type !== "string") bad("type is not a string");
-    if (def.url !== undefined) {
-      if (typeof def.url !== "string") bad("url is not a string");
-      let path = def.url as string;
-      let carries = false;
-      try {
-        const u = new URL(def.url);
-        carries = !!(u.username || u.password || u.search || u.hash);
-        path = u.pathname;
-      } catch {
-        carries = /[@?#]/.test(def.url);
-      }
-      if (carries) {
-        bad("url carries credentials (userinfo, query string or fragment) — move the secret into a header first");
-      }
-      if (looksLikeToken(path)) bad("url path looks like it carries a token — move the secret into a header first");
-    }
-    if (def.command !== undefined) {
-      if (typeof def.command !== "string") bad("command is not a string");
-      if (SECRET_ARG_RE.test(def.command) || looksLikeToken(def.command)) {
-        bad("command looks like it carries a credential — move it into env as a placeholder first");
-      }
-    }
-    if (def.args !== undefined) {
-      if (!Array.isArray(def.args)) bad("args is not a list — cannot be exported safely");
-      const args: unknown[] = def.args;
-      const risky = args.some((a, i) =>
-        typeof a !== "string" ||
-        SECRET_ARG_RE.test(a) || looksLikeToken(a) ||
-        (SECRET_FLAG_RE.test(a) && i + 1 < args.length && !String(args[i + 1]).startsWith("-")));
-      if (risky) {
-        bad("has args that look like a credential — move it into env as a placeholder first");
-      }
-      if (args.length) argsServers.push(`${persona}/${server}`);
-    }
+  const problems = mcpProblems(cfg);
+  if (problems.length) throw new PayloadError(`persona '${persona}': ${file} ${problems[0]}`);
+  for (const [server, def] of Object.entries<any>(cfg.mcpServers ?? {})) {
+    if (Array.isArray(def.args) && def.args.length) argsServers.push(`${persona}/${server}`);
     for (const field of ["headers", "env"]) {
       const m = def[field];
       if (m === undefined) continue;
-      if (!m || typeof m !== "object" || Array.isArray(m)) bad(`${field} is not an object — cannot be exported safely`);
       for (const [k, v] of Object.entries(m)) {
-        if (typeof v !== "string") {
-          bad(`${field}.${k} is not a string — cannot be exported safely`);
-        }
         if (PERSONA_PLACEHOLDER_ONLY.test(v as string)) continue;
         const name = `${PERSONA_VAR_PREFIX}${upper(persona)}_${upper(server)}_${upper(k)}`;
         claim(reg, name, `${persona}/${server}/${k}`);
