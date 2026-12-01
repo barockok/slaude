@@ -12,3 +12,5 @@ access:
   manager: slack:user:U0EXAMPLE
 channels:
   slack:channel:C0EXAMPLE: { session: channel }
+mandate:
+  global: Answer questions for the team.
