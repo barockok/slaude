@@ -74,6 +74,7 @@ const ALLOW: Record<string, string> = {
   SLAUDE_CHANNEL_COMPACT_TOKENS: "a size threshold in tokens, not a secret",
   SLAUDE_CHANNEL_COMPACT_HARD_TOKENS: "a size threshold in tokens, not a secret",
   SLAUDE_JOB_TOKEN_MAX_AGE: "a duration cap, not a secret",
+  SLAUDE_SLACK_APP_TOKEN_STATE: "a file path (where a rotating app-level token is kept), not a secret",
   SLAUDE_NODE_ALLOW_TOKENLESS_PENDING: "a compatibility switch, not a secret",
 };
 

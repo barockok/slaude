@@ -213,6 +213,8 @@ export const m = {
   stopGuardFailedTotal: metrics.counter("slaude_stop_guard_failed_total", "Times the Stop hook blocked but the agent still stopped without satisfying the guard."),
   errorsTotal: metrics.counter("slaude_errors_total", "Errors raised during a turn, labeled by kind."),
   slackDropsTotal: metrics.counter("slaude_slack_drops_total", "Inbound Slack events dropped before processing, labeled by reason."),
+  slackAppTokenRefreshTotal: metrics.counter("slaude_slack_app_token_refresh_total", "Refreshes of a rotating Slack app-level token (SLACK_APP_REFRESH_TOKEN), labeled by result (ok|error). Absent with a static token."),
+  slackAppTokenExpirySeconds: metrics.gauge("slaude_slack_app_token_expiry_seconds", "Unix time at which the current rotating Slack app-level token expires. Absent with a static token; alert when it is close to now and not moving."),
   ephemeralReplyFailuresTotal: metrics.counter("slaude_ephemeral_reply_failures_total", "Private (ephemeral) refusals at a channel session root that could not be posted; the sender got the error reaction instead, nothing went public."),
   privateNoticeSentTotal: metrics.counter("slaude_private_notice_sent_total", "Private gateway notices delivered, labeled by class (info|failure|sensitive) and path (ephemeral|dm). A delivered ephemeral can still go unseen."),
   privateNoticeDroppedTotal: metrics.counter("slaude_private_notice_dropped_total", "Private gateway notices that could not be delivered by ephemeral or DM and were dropped (never posted publicly), labeled by class."),
