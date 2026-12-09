@@ -1174,5 +1174,13 @@
       "if (i.userId === ALL_READERS) {"
     ],
     "reason": "compares a user record id with the all-readers marker of a tombstone row, a revoke key and not an access decision between two people"
+  },
+  {
+    "file": "src/gateway/slack/identity-footnote.ts",
+    "pattern": "locked_user",
+    "lines": [
+      "return identityFootnote(lock?.locked_user ?? null);"
+    ],
+    "reason": "reads the lock owner only to show it in the identity footnote; no decision is made from it"
   }
 ]
