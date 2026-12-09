@@ -329,6 +329,8 @@ export const m = {
   wakeDurationSeconds: metrics.histogram("slaude_wake_duration_seconds", "How long one heartbeat wake ran, labeled by agent.", [10, 30, 60, 120, 300, 600, 900, 1800]),
   wakeCapHitTotal: metrics.counter("slaude_wake_cap_hit_total", "Heartbeat wakes a cap stopped, labeled by agent and cap (usd|turns|minutes)."),
   wakePostsTotal: metrics.counter("slaude_wake_posts_total", "Heartbeat wake posts, labeled by agent and result (posted, or the refusal)."),
+  channelCompactTotal: metrics.counter("slaude_channel_compact_total", "Channel session compaction decisions, labeled by agent and result (shadow-soft|shadow-hard while SLAUDE_CHANNEL_COMPACT=shadow, else the reason nothing was done: under|gap|busy|open-run|paused|off). No channel label."),
+  channelSessionEstimateTokens: metrics.histogram("slaude_channel_session_estimate_tokens", "Estimated context size of a channel session at each compaction check, labeled by agent.", [5_000, 10_000, 20_000, 40_000, 60_000, 90_000, 120_000, 200_000, 400_000]),
   userMergesTotal: metrics.counter("slaude_user_merges_total", "User record merges by kind (proof|console) and result (merged|noop|refused)."),
   userMergeUndoTotal: metrics.counter("slaude_user_merge_undo_total", "Merge undo attempts by result (undone|refused|preview)."),
   mergeNoticeTotal: metrics.counter("slaude_merge_notice_total", "Merge notices by result (sent|failed|skipped)."),

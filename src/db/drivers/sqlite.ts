@@ -810,6 +810,25 @@ export function bootstrapSqliteSchema(db: Database): void {
     if (!sessCols.includes("box_digest")) db.run(`ALTER TABLE sessions ADD COLUMN box_digest TEXT`);
   }
 
+  // Migration: channel session auto-compaction state (pg 0059). All additive: the session's
+  // estimated size and what its compactions cost. Nothing reads them while SLAUDE_CHANNEL_COMPACT is off.
+  {
+    const have = (db.query(`PRAGMA table_info(channel_wake_state)`).all() as Array<{ name: string }>).map((c) => c.name);
+    for (const [name, ddl] of [
+      ["ctx_tokens_exact", "INTEGER"],
+      ["ctx_recorded_chars", "INTEGER NOT NULL DEFAULT 0"],
+      ["ctx_measured_at", "INTEGER"],
+      ["ctx_chars_per_token", "REAL"],
+      ["compactions", "INTEGER NOT NULL DEFAULT 0"],
+      ["compact_cost_usd", "REAL NOT NULL DEFAULT 0"],
+      ["last_compact_at", "INTEGER"],
+      ["compact_failures", "INTEGER NOT NULL DEFAULT 0"],
+      ["compact_run_id", "TEXT"],
+    ] as const) {
+      if (!have.includes(name)) db.run(`ALTER TABLE channel_wake_state ADD COLUMN ${name} ${ddl}`);
+    }
+  }
+
   // Migration: the credential bookkeeping pointer (pg 0052). Nullable and never read for a
   // decision. SQLite cannot add the pg CHECK (user_id IS NULL OR account_id IS NOT NULL)
   // without a rebuild; src/db/credential-pointers.ts enforces it here.

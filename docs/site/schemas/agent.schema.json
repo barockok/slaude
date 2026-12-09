@@ -569,6 +569,18 @@
                         "type": "boolean",
                         "description": "true lets the agent wake in this channel on its own and speak up; false keeps it silent here. Setting it implies a channel session. Leave the key out to change nothing."
                       },
+                      "compactAt": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Estimated size, in tokens, at which this channel's long-lived session is tidied by compaction (the hard threshold is twice this value). 0 switches compaction off for this channel. Leave the key out for the deployment default (SLAUDE_CHANNEL_COMPACT_TOKENS). Only has an effect where SLAUDE_CHANNEL_COMPACT is on or shadow. Example: 80000"
+                      },
                       "engage": {
                         "anyOf": [
                           {

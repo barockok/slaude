@@ -175,6 +175,7 @@ channels:                         # per-channel settings, keyed by channel refer
     engage:                       # take part without an @mention (observe only for now)
       level: addressed            # mention (default) | addressed | contribute
       mode: shadow                # shadow (default) | on
+    compactAt: 80000              # soft threshold for compacting this channel's session, in tokens; 0 = never here
 ```
 
 **Compiled, never extracted.** The structured parts compile deterministically

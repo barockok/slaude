@@ -22,6 +22,7 @@ import { agentPageBody } from "../../src/proactive/post";
 import * as Posts from "../../src/db/proactive-posts";
 import { wakeStatusText } from "../../src/proactive/wake-status";
 import { fakeBrain } from "../memory/fake-brain";
+import { metrics } from "../../src/metrics";
 
 const AGENT = "U0AGENT";
 const MGR = "U0MANAGER";
@@ -75,6 +76,44 @@ beforeEach(async () => {
   await db.run("DELETE FROM sessions");
 });
 afterEach(() => __setProactiveSoulSource(null));
+
+describe("compaction check before a wake", () => {
+  const counted = (result: string) => {
+    const line = metrics.render().split("\n").find((l) => l.startsWith("slaude_channel_compact_total{") && l.includes(`agent="${AGENT}"`) && l.includes(`result="${result}"`));
+    return line ? Number(line.slice(line.lastIndexOf(" ") + 1)) : 0;
+  };
+  afterEach(() => {
+    delete process.env.SLAUDE_CHANNEL_COMPACT;
+    delete process.env.SLAUDE_CHANNEL_COMPACT_TOKENS;
+    delete process.env.SLAUDE_CHANNEL_COMPACT_HARD_TOKENS;
+  });
+
+  test("a due wake in a large session is counted as a hard shadow decision, and the wake still runs", async () => {
+    process.env.SLAUDE_CHANNEL_COMPACT = "shadow";
+    process.env.SLAUDE_CHANNEL_COMPACT_TOKENS = "1000";
+    process.env.SLAUDE_CHANNEL_COMPACT_HARD_TOKENS = "5000";
+    const { deps, sent } = harness();
+    await ChannelWake.noteMeasured(AGENT, "C1", 9000, NOW.getTime() - H);
+    const hard = counted("shadow-hard");
+    expect(await runChannelWakes(group, deps)).toBe("woke");
+    expect(counted("shadow-hard")).toBe(hard + 1);
+    expect(sent).toHaveLength(1);
+  });
+
+  test("a busy channel is not checked: the check comes after the busy test", async () => {
+    process.env.SLAUDE_CHANNEL_COMPACT = "shadow";
+    const { deps } = harness({ transport: { dispatch: async () => {}, busy: async () => true } });
+    const before = ["under", "soft", "hard", "off"].map(counted);
+    expect(await runChannelWakes(group, deps)).toBe("busy");
+    expect(["under", "soft", "hard", "off"].map(counted)).toEqual(before);
+  });
+
+  test("with the mode off a wake writes no size state", async () => {
+    const { deps } = harness();
+    expect(await runChannelWakes(group, deps)).toBe("woke");
+    expect((await ChannelWake.get(AGENT, "C1"))?.ctxTokensExact).toBeNull();
+  });
+});
 
 describe("runChannelWakes", () => {
   test("a due channel: dispatched into its session with the caps inside the daily pool", async () => {

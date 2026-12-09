@@ -43,6 +43,24 @@ describe("engage in agent.yaml", () => {
   });
 });
 
+describe("compactAt in agent.yaml", () => {
+  test("carried per channel as written, zero included; absent when not set", () => {
+    const s = soulOf(doc("channels:\n  slack:channel:C0EXAMPLE:\n    compactAt: 80000\n  C0OTHER1:\n    compactAt: 0\n  C0OTHER2:\n    proactive: true\n"));
+    expect(s.channelCompact).toEqual([
+      { channel: "C0EXAMPLE", compactAt: 80000 },
+      { channel: "C0OTHER1", compactAt: 0 },
+    ]);
+    expect(soulOf(doc("channels:\n  C0EXAMPLE:\n    proactive: true\n")).channelCompact).toEqual([]);
+  });
+
+  test("a bad value names the field and not the value", () => {
+    const m = msgOf(doc("channels:\n  C0EXAMPLE:\n    compactAt: -5\n"));
+    expect(m).toContain("compactAt");
+    expect(m).toContain("non-negative whole number");
+    expect(m).not.toContain("-5");
+  });
+});
+
 describe("aliases", () => {
   test("kept as written (trimmed), in order", () => {
     expect(soulOf(doc("aliases: [Anabot, ' ana2 ']\n")).aliases).toEqual(["Anabot", "ana2"]);

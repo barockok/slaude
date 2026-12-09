@@ -16,6 +16,7 @@ import { finishSkillCheck, startSkillCheck } from "../background/skill-check";
 import { claimedAt, claimSlot } from "../db/background-slots";
 import * as Runs from "../db/background-runs";
 import * as ChannelWake from "../db/channel-wake-state";
+import { onBeforeWake } from "./channel-compact-consider";
 import { channelSessionKey, neutraliseEnvelopeTags } from "../gateway/core/channel-session";
 import type { AppRef } from "../gateway/core/transport";
 import { composePage, readPageRecord } from "../knowledge/memory-pages";
@@ -143,6 +144,8 @@ async function startChannelWake(r: Run, d: Job, managerId: string, app: AppRef, 
     console.log(`${tag}: <#${d.channel}> has a turn running; its wake waits`);
     return "busy";
   }
+  // Shadow release: the session's size is checked here and counted. Nothing runs and the wake goes on.
+  await onBeforeWake({ personaId: r.personaId, channelId: d.channel, teamId: app.teamId, agentId: r.agentId, now, state: d.state });
   const left = await (deps.left ?? ((p, a, at) => spendLeft(budgetConfigFor(p), a, "heartbeat-wake", at)))(r.personaId, r.agentId, r.now);
   const run = await (deps.startRun ?? startSkillCheck)({ personaId: r.personaId, model: personaDefaultModel(named), scope: channelWakeScope(d.channel), pass: "heartbeat-wake" });
   if (!run.ok) {
