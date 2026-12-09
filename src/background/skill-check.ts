@@ -42,6 +42,7 @@ import {
 } from "./prices";
 import type { ResultUsage } from "../agent/token-budget";
 import { settleCompactRun } from "../proactive/compact-settle";
+import { countChannelInput, countsOfTokens } from "../proactive/channel-input-metrics";
 import { settleWakeRun, type WakeStats } from "../proactive/wake-settle";
 
 export const SKILL_CHECK = "skill-check" as const;
@@ -260,6 +261,8 @@ export async function finishSkillCheck(
     return { ok: false, reason: "not-open" };
   }
   settleMetrics(a.agentId, outcome, total, pass);
+  // What the run read, by kind: the cache-read share of a wake and of a compaction (spec 2026-12-09 section 6a).
+  if (pass === "heartbeat-wake" || pass === "channel-compact") countChannelInput(a.agentId, pass === "channel-compact" ? "compact" : "wake", countsOfTokens(tokens));
   if (pass === "heartbeat-wake") {
     await settleWakeRun({ agentId: a.agentId, runId: a.runId, scope: run.scope, outcome, costUsd: total, ...(a.stats ? { stats: a.stats } : {}), now: (deps.now ?? (() => new Date()))().getTime() }).catch((e) =>
       console.error(`[background] agent=${a.agentId} pass=${pass}: could not settle the wake: ${e instanceof Error ? e.message : String(e)}`),
