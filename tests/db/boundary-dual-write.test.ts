@@ -247,7 +247,7 @@ describe("guard: every INSERT into a thread or channel table names the pair", ()
     "src/db/commitments.ts": 1,
     "src/db/environments.ts": 2, // bind and convertLegacy
     "src/db/proactive-posts.ts": 1,
-    "src/db/channel-wake-state.ts": 5, // noteStart, noteFinished, noteSettled, noteRecorded, noteMeasured
+    "src/db/channel-wake-state.ts": 6, // noteStart, noteFinished, noteSettled, noteRecorded, noteMeasured
   };
   const SKIP = new Set(["src/db/drivers/sqlite.ts"]); // the sqlite rebuild copies old rows before the columns exist
   const all = (): string[] => {
