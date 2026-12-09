@@ -2,11 +2,13 @@
  * Input tokens of a channel session by call and kind (spec 2026-12-09 section 6a): a wake's and a
  * compaction's whole usage is counted when their ledger run ends; zero kinds add nothing.
  */
-import { beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { db } from "../../src/db/schema";
 import * as Runs from "../../src/db/background-runs";
 import { finishSkillCheck, type SkillCheckDeps } from "../../src/background/skill-check";
-import { countChannelInput } from "../../src/proactive/channel-input-metrics";
+import { countChannelInput, countsOfEvent, noteTurnInput } from "../../src/proactive/channel-input-metrics";
+import * as Sessions from "../../src/db/sessions";
+import { backgroundAgentId } from "../../src/background/skill-check";
 import { metrics } from "../../src/metrics";
 import type { PriceTable } from "../../src/background/prices";
 
@@ -56,5 +58,50 @@ describe("a ledger run's end counts what the run read", () => {
     await finishSkillCheck({ runId: id, agentId: A, usage: {}, outcome: "stopped-budget", pass: "heartbeat-wake" }, deps);
     expect((await finishSkillCheck({ runId: id, agentId: A, usage, outcome: "ok", pass: "heartbeat-wake" }, deps)).ok).toBe(false);
     expect(all(A, "wake")).toEqual(before);
+  });
+});
+
+describe("a normal turn of a channel session", () => {
+  const thread = (thread_ts: string) => ({ team_id: "T0INPUT", channel_id: "C0INPUT", thread_ts });
+  const make = (thread_ts: string) => Sessions.createForThread({ thread: thread(thread_ts), model: MODEL, working_dir: "/tmp" });
+
+  test("is counted as a turn for the session's agent", async () => {
+    const row = await make(`channel:C0INPUT`);
+    const agent = await backgroundAgentId("default");
+    const before = all(agent, "turn");
+    await noteTurnInput({ sessionId: row.id, counts: { fresh: 7, cacheRead: 900, cacheWrite: 30 } });
+    expect(all(agent, "turn")).toEqual([before[0]! + 7, before[1]! + 900, before[2]! + 30]);
+  });
+
+  test("a thread's session, an unknown session and a turn with no input count nothing", async () => {
+    const agent = await backgroundAgentId("default");
+    const before = all(agent, "turn");
+    const threadRow = await make("1700000000.000100");
+    await noteTurnInput({ sessionId: threadRow.id, counts: { fresh: 5, cacheRead: 5, cacheWrite: 5 } });
+    await noteTurnInput({ sessionId: "no-such-session", counts: { fresh: 5, cacheRead: 5, cacheWrite: 5 } });
+    const channelRow = await Sessions.findByThread(thread("channel:C0INPUT"));
+    await noteTurnInput({ sessionId: channelRow!.id, counts: { fresh: 0, cacheRead: 0, cacheWrite: 0 } });
+    expect(all(agent, "turn")).toEqual(before);
+  });
+
+  test("a session read that fails is logged and counts nothing; it never throws", async () => {
+    const agent = await backgroundAgentId("default");
+    const before = all(agent, "turn");
+    const find = spyOn(Sessions, "findById").mockRejectedValue(new Error("db is down"));
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await noteTurnInput({ sessionId: "any", counts: { fresh: 5, cacheRead: 5, cacheWrite: 5 } });
+      expect(String(warn.mock.calls[0]?.[0])).toContain("not counted: db is down");
+    } finally {
+      find.mockRestore();
+      warn.mockRestore();
+    }
+    expect(all(agent, "turn")).toEqual(before);
+  });
+
+  test("an event's counts are the turn's sum when it carries one, else the snapshot's last call", () => {
+    const snapshot = { inputTokens: 3, cacheReadInputTokens: 40, cacheCreationInputTokens: 5 };
+    expect(countsOfEvent({ snapshot, turnInput: { fresh: 9, cacheRead: 80, cacheWrite: 10 } })).toEqual({ fresh: 9, cacheRead: 80, cacheWrite: 10 });
+    expect(countsOfEvent({ snapshot })).toEqual({ fresh: 3, cacheRead: 40, cacheWrite: 5 });
   });
 });

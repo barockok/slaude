@@ -244,6 +244,14 @@ describe("a channel session's options across boot kinds", () => {
     for (const o of [n1, w1, n2]) expect(sysText(o)).toContain(MEMORY_OPEN);
     expect(sysText(w1)).not.toBe(sysText(n2));
   });
+  it("a memory provider that fails leaves the boot without a memory block, and the turn still runs", async () => {
+    const mgr = new AgentManager();
+    mgr.setMemoryProvider({ prefetch: async () => Promise.reject(new Error("memory is down")), syncTurn: async () => {} });
+    const row = await mgr.ensureSession({ team_id: "T0TEAM", channel_id: "C0STABLE", thread_ts: `${Date.now()}.${++seq}` });
+    const o = await boot(mgr, row.id, "normal");
+    // The runtime's own text names the tag; the block itself opens with the tag on a line of its own.
+    expect(sysText(o)).not.toContain("<memory-context>\n");
+  });
   it("setting on: a session that is not a channel session keeps its memory block", async () => {
     process.env.SLAUDE_CHANNEL_STABLE_PREFIX = "on";
     try {
