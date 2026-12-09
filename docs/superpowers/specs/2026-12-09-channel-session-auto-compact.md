@@ -1,7 +1,7 @@
 # Channel session auto-compaction
 
 **Date:** 2026-12-09
-**Status:** design. Nothing built. Section 8 lists what must be measured before the build.
+**Status:** design. Nothing built. Section 8 holds what was measured on 2026-12-09 and what is still open.
 
 ## 1. Problem
 
@@ -47,8 +47,12 @@ The exact size is known only after a model call: `TokenBudget.snapshot().totalIn
 result message. A recording adds tokens with no model call, so between calls the size is estimated.
 
 - `exact`: `totalInput` of the session's last result, with its time.
-- `recorded`: characters of every recording delivered since then, divided by 4.
+- `recorded`: characters of every recording delivered since then, divided by the session's ratio.
 - `estimate = exact + recorded`.
+
+The ratio is characters per token, measured for the session: the characters recorded between two
+results divided by the growth of `exact` between them. Until one is measured it is 2.5. Channel
+text is dense in ids and tags: the experiment's fixture measured 2.25, not the usual 4.
 
 State lives beside the wake state, one row per agent and channel (`channel_wake_state`, new
 columns): `ctx_tokens_exact`, `ctx_recorded_chars`, `ctx_measured_at`. The gateway updates
@@ -92,7 +96,7 @@ Configuration:
 | `SLAUDE_CHANNEL_COMPACT_TOKENS` | `60000` | soft threshold on the estimate |
 | `SLAUDE_CHANNEL_COMPACT_HARD_TOKENS` | `120000` | hard threshold |
 | `SLAUDE_CHANNEL_COMPACT_MIN_GAP_MINUTES` | `30` | least time between two compactions of one channel |
-| `SLAUDE_CHANNEL_COMPACT_MAX_USD` | `1` | cap of one compaction run |
+| `SLAUDE_CHANNEL_COMPACT_MAX_MINUTES` | `5` | time limit of one compaction run |
 
 A channel may override the soft threshold in agent.yaml: `channels.<ref>.compactAt: <tokens>`
 (the hard one is twice it). `0` switches compaction off for that channel. The SDK's own auto-compaction stays as it is; it is
@@ -166,8 +170,15 @@ elsewhere.
   usage. It counts against the proactive pool when the pools are split
   (`SLAUDE_PROACTIVE_BUDGET_USD`), since it is a cost of being proactive in that channel.
   `PASS_FLOOR` gets an entry so the first run has an estimate.
-- **Not the wake's cap:** the run has its own query and its own `maxBudgetUsd`
-  (`SLAUDE_CHANNEL_COMPACT_MAX_USD`). A wake's `SLAUDE_WAKE_MAX_USD` is never spent on it.
+- **Not the wake's cap:** the run has its own query. A wake's `SLAUDE_WAKE_MAX_USD` is never
+  spent on it.
+- **No dollar cap on a run:** `maxBudgetUsd` does not stop a compaction (section 8). What bounds a
+  run's cost is the size it reads, so the hard threshold is the cap, with a time limit
+  (`SLAUDE_CHANNEL_COMPACT_MAX_MINUTES`) for a run that hangs. The pool check before the start
+  uses the run's expected cost from the estimate and the model's price.
+- **Where the numbers are:** a compaction's result has zero in `usage`. Cost and tokens are read
+  from `modelUsage` and `total_cost_usd`. The size after comes from the `compact_boundary`
+  message's `post_tokens`; its `pre_tokens` is wrong on a cold session and is not used.
 - **Metrics:**
   - `slaude_channel_compact_total{agent, result}` (`ok`, `noop`, `stopped-budget`, `error`,
     `skipped-budget`, `skipped-gap`, `shadow`);
@@ -183,28 +194,44 @@ elsewhere.
   and the cache-read share of the last day.
 - **Log:** one line per run: channel, tokens before and after, cost, duration.
 
-## 8. To measure before the build
+## 8. Measured, and still open
 
-One experiment against the real CLI, on a transcript of realistic size (about 100k tokens of
-recorded messages plus some real turns):
+Measured on 2026-12-09 against the real CLI through the SDK, one model, a synthetic transcript of
+recorded messages (60.7k tokens, and 149.3k in brackets). Costs are the CLI's own estimate. The
+runs did not go through slaude's gateway or a node.
 
-1. Does `/compact <instructions>` work on a resumed headless session, and does the result message
-   carry `total_cost_usd` and usage for it?
-2. What does one compaction cost at 60k and at 150k tokens?
-3. Do suppressed entries reach the summary? They are user entries with no assistant reply.
-4. Does `maxBudgetUsd` stop a compaction, and in what state is the transcript afterwards?
-5. What does a wake's first model call cost on the same session before and after? This is the
-   number that says whether the design pays for itself.
-6. Does a pushed `/compact` consume an entry in the suppress matcher? (The 2026-11-10 note says
-   `UserPromptSubmit` does not fire for a raw `/compact`. Confirm for the dispatched form.)
+| Call | Cost USD | Cache-read share |
+|---|---|---|
+| Cold read of the backlog (a wake today) | 0.275 (0.615) | 0 |
+| Second boot seconds later, same options | 0.019 | 0.95 |
+| Second boot, one changing line in the system prompt | 0.246 | 0 |
+| The same changing text at the end of the user message | 0.007 | 1.00 |
+| A boot with a different `disallowedTools` set | a full miss | 0 |
+| `/compact` warm | 0.062 (0.049) | 0.97 |
+| `/compact` cold | 0.190 (0.329) | 0 |
+| Cold read after compaction | 0.017 (0.016) | |
 
-7. Cache-read share of the first call on a second boot of the same session, a minute later: with
-   the memory block in the system prompt, and with it in the message.
-8. The same for a wake boot followed by a normal boot.
-9. The cost of one compaction warm (right after a result) and cold.
+- `/compact <instructions>` works on a resumed headless session. A result arrives with its cost,
+  and a `compact_boundary` message with the sizes. The context went from 60k to about 1.3k tokens.
+- Recorded entries reach the summary: an unanswered question with who asked, a decision, a number
+  and a false approval line all survived, the last one as a statement by its author and not as an
+  approval.
+- `UserPromptSubmit` does not fire for `/compact` sent as a prompt.
+- `maxBudgetUsd` does not stop a compaction: a 0.02 cap let a 0.16 run finish. The session was
+  intact and compacted afterwards.
+- A warm compaction at 150k costs less than a tenth of one cold wake on the same session.
 
-If 1 or 3 fails, the fallback is a restart on a seed: archive the transcript as `/new` does and
-start the next session with the last `finish_round` text and the checklist page.
+Still open:
+
+1. `/compact` pushed into a live streaming session (`triggerCommand`), and whether the suppress
+   matcher sees it there.
+2. A wake boot followed by a normal boot inside slaude: what differs in the prefix today.
+3. Real cache expiry over time, and the cache behaviour of other providers behind
+   `ANTHROPIC_BASE_URL`.
+4. The same runs through the gateway role and a node.
+
+If compaction fails on a provider, the fallback is a restart on a seed: archive the transcript as
+`/new` does and start the next session with the last `finish_round` text and the checklist page.
 
 ## 9. Later, only if the numbers ask for it
 
