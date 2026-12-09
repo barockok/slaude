@@ -161,6 +161,11 @@ function stripEmphasis(s: string): string {
 /** Slack's cap on the characters of a `markdown` block (cumulative per payload). */
 export const MARKDOWN_BLOCK_MAX = 12000;
 
+/** The fixed `block_id` of the identity footnote's context block (inbound text skips it, see messageToText). */
+export const FOOTNOTE_BLOCK_ID = "slaude_identity";
+/** Slack's cap on the text of a `section` block, and of one `context` element. */
+export const SECTION_TEXT_MAX = 3000;
+
 /**
  * What to hand `chat.postMessage` / `chat.update` for a message's text. With the markdown-blocks flag on
  * and the text within the block limit, the raw markdown goes out as one `markdown` block (Slack renders
@@ -168,11 +173,33 @@ export const MARKDOWN_BLOCK_MAX = 12000;
  * goes out as mrkdwn text: converted here when the flag is on (the outbound formatter left it raw), and
  * unchanged when the flag is off (the formatter already converted it). An update sends `blocks: []` on the
  * text path so an earlier message's blocks do not outlive the new text.
+ *
+ * `footnote` (the identity footnote, built by the surface, never by the model) adds one `context` block
+ * after the content: `[markdown, context]`, or `[section, context]` on the text path when the text fits a
+ * section. When a block form would break a Slack limit it is appended to the text as a last italic line
+ * instead (and an update then clears stale blocks). Without a footnote the result is exactly the above.
  */
-export function slackMessage(text: string, opts: { flag: boolean; update?: boolean }): { text: string; blocks?: unknown[] } {
-  if (!opts.flag) return { text };
-  if (text.length <= MARKDOWN_BLOCK_MAX) return { text, blocks: [{ type: "markdown", text }] };
-  return { text: mdToMrkdwn(text), ...(opts.update ? { blocks: [] } : {}) };
+export function slackMessage(text: string, opts: { flag: boolean; update?: boolean; footnote?: string | null }): { text: string; blocks?: unknown[] } {
+  const fn = opts.footnote;
+  if (!fn) {
+    if (!opts.flag) return { text };
+    if (text.length <= MARKDOWN_BLOCK_MAX) return { text, blocks: [{ type: "markdown", text }] };
+    return { text: mdToMrkdwn(text), ...(opts.update ? { blocks: [] } : {}) };
+  }
+  const context = { type: "context", block_id: FOOTNOTE_BLOCK_ID, elements: [{ type: "mrkdwn", text: fn }] };
+  const fits = fn.length <= SECTION_TEXT_MAX;
+  if (opts.flag && fits && text.length <= MARKDOWN_BLOCK_MAX && text.trim()) return { text, blocks: [{ type: "markdown", text }, context] };
+  const t = opts.flag ? mdToMrkdwn(text) : text;
+  if (fits && t.trim() && t.length <= SECTION_TEXT_MAX) return { text: t, blocks: [{ type: "section", text: { type: "mrkdwn", text: t } }, context] };
+  // An emoji stands alone; text is set in italics so it reads as a note and not as the agent's words.
+  const line = /^:[a-z0-9_+-]+:$/.test(fn) ? fn : `_${fn}_`;
+  return { text: t.trim() ? `${t}\n\n${line}` : line, ...(opts.update ? { blocks: [] } : {}) };
+}
+
+/** `slackMessage` for a text that may need several posts: the footnote goes on the last chunk only. */
+export function slackMessageChunks(text: string, opts: { flag: boolean; update?: boolean; footnote?: string | null }, max = SLACK_MAX_TEXT): { text: string; blocks?: unknown[] }[] {
+  const parts = chunkText(text, max);
+  return parts.map((p, i) => slackMessage(p, i === parts.length - 1 ? opts : { ...opts, footnote: null }));
 }
 
 export const SLACK_MAX_TEXT = 39000;

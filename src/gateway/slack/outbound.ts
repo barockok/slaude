@@ -60,19 +60,23 @@ interface Profile {
   secrets: boolean;
   /** Posted as a chat message by a path that can send a markdown block (see slackMessage): raw markdown when the flag is on. */
   blocks?: boolean;
+  /** An agent-authored chat message that carries the identity footnote when the setting is on (see identity-footnote.ts). Declare it on a new chat path to get it. */
+  footnote?: true;
 }
 
 const MESSAGE: Profile = { mrkdwn: true, soul: true, secrets: false };
 const CHAT: Profile = { ...MESSAGE, blocks: true };
+/** A chat message the agent authors: carries the identity footnote when posted inside a thread. */
+const AUTHORED: Profile = { ...CHAT, footnote: true };
 const RAW: Profile = { mrkdwn: false, soul: false, secrets: false };
 
 /** Each path's formatting, exactly as it was before the choke point. */
 export const PROFILES: Record<OutboundKind, Profile> = {
-  reply: CHAT,
-  edit: CHAT,
+  reply: AUTHORED,
+  edit: AUTHORED,
   upload_caption: MESSAGE,
   ephemeral: MESSAGE,
-  post_message: CHAT,
+  post_message: AUTHORED,
   runtime: CHAT,
   // A proactive post is chat text like a reply: raw markdown stays for a markdown block when the flag is on
   // (see proactiveBody), and becomes mrkdwn otherwise. The restraint checks run on this converted text.
@@ -259,11 +263,16 @@ export class OutboundRefusal extends Error {
 /** How a post ended. `note` says what happened on the way (held, approved by). */
 export type Delivered = { ok: true; ref?: string; note?: string } | { ok: false; error: string };
 
+/** `notice`: the text is the runtime's own (a waiting or refusal note), not the agent's: no identity footnote. */
+export interface DeliverMeta {
+  notice?: boolean;
+}
+
 export interface DeliverIo {
   /** Post (or, for an edit, write) the text; returns the message ref when there is one. */
-  post(text: string): Promise<string | undefined>;
+  post(text: string, meta?: DeliverMeta): Promise<string | undefined>;
   /** Replace a posted message's text. Absent: the path has no message to hold in place, so nothing is posted until the card is decided. */
-  edit?(ref: string, text: string): Promise<void>;
+  edit?(ref: string, text: string, meta?: DeliverMeta): Promise<void>;
 }
 
 /**
@@ -354,7 +363,7 @@ export async function deliver(text: string, o: OutboundOptions, io: DeliverIo): 
   }
   if (named.length === 0) return refuse("this agent has no approver to ask");
   record(o, v.hits, v.deciding, "held");
-  const placeholder = io.edit ? await io.post(WAITING_TEXT(v.slug)) : undefined;
+  const placeholder = io.edit ? await io.post(WAITING_TEXT(v.slug), { notice: true }) : undefined;
   let d: HoldDecision;
   try {
     d = await approver!.ask(req);
@@ -379,7 +388,7 @@ export async function deliver(text: string, o: OutboundOptions, io: DeliverIo): 
     return { ok: true, ref, note: `held for approval, approved by <@${d.by}>` };
   }
   const reason = d.by === "system" ? (d.note?.startsWith("timeout") ? "no approver decided in time" : d.note === "aborted" ? "the turn was stopped" : (d.note ?? "not approved")) : `denied by <@${d.by}>`;
-  if (placeholder && io.edit) await io.edit(placeholder, NOT_POSTED_TEXT(reason)).catch(() => {});
+  if (placeholder && io.edit) await io.edit(placeholder, NOT_POSTED_TEXT(reason), { notice: true }).catch(() => {});
   memo(o.ref ?? placeholder, false);
   return { ok: false, error: `${v.message} Not posted: ${reason}.` };
 }
