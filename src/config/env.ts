@@ -926,6 +926,25 @@ export const env = {
     /** Most rows one fill tick updates across tables (default 2000). */
     fillMaxRows: (): number => intAtLeastOne("SLAUDE_BOUNDARY_FILL_MAX_ROWS", 2000),
   },
+  /**
+   * Channel session auto-compaction (spec 2026-12-09). Read on every call.
+   * `SLAUDE_CHANNEL_COMPACT`: `off` (default, anything else unknown), `shadow` (estimate sizes and count what
+   * would run, run nothing) or `on`.
+   */
+  channelCompact: {
+    mode: (): "off" | "shadow" | "on" => {
+      const raw = opt("SLAUDE_CHANNEL_COMPACT", "off").trim().toLowerCase();
+      return raw === "shadow" || raw === "on" ? raw : "off";
+    },
+    /** Soft threshold on the estimated context size (`SLAUDE_CHANNEL_COMPACT_TOKENS`, default 60000). */
+    softTokens: (): number => numberAtLeastZero("SLAUDE_CHANNEL_COMPACT_TOKENS", 60_000),
+    /** Hard threshold (`SLAUDE_CHANNEL_COMPACT_HARD_TOKENS`, default 120000). */
+    hardTokens: (): number => numberAtLeastZero("SLAUDE_CHANNEL_COMPACT_HARD_TOKENS", 120_000),
+    /** Least time between two compactions of one channel (`SLAUDE_CHANNEL_COMPACT_MIN_GAP_MINUTES`, default 30). */
+    minGapMinutes: (): number => numberAtLeastZero("SLAUDE_CHANNEL_COMPACT_MIN_GAP_MINUTES", 30),
+    /** Time limit of one compaction run (`SLAUDE_CHANNEL_COMPACT_MAX_MINUTES`, default 5). */
+    maxMinutes: (): number => numberAtLeastZero("SLAUDE_CHANNEL_COMPACT_MAX_MINUTES", 5),
+  },
   memory: {
     /**
      * `SLAUDE_MEMORY_BOUNDARIES` (default `shadow`): the memory places design. `off`: no
