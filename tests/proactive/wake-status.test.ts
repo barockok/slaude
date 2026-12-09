@@ -48,6 +48,27 @@ describe("/heartbeat status", () => {
     expect(t).not.toContain("Mode:");
     expect(t).not.toContain("Last wake:");
   });
+  describe("cache share (stable prefix on)", () => {
+    afterEach(() => delete process.env.SLAUDE_CHANNEL_STABLE_PREFIX);
+    async function row(pass: string, scope: string, tokens: { input: number; cache_read: number; cache_write: number }, startedAt = NOW.getTime() - 3_600_000) {
+      const id = await Runs.start({ agentId: "A1", pass, scope, day: "2026-10-26", startedAt });
+      await Runs.finish(id, { tokens: { ...tokens, output: 5 }, costUsd: 0.1, outcome: "ok" });
+    }
+    test("off: no share line, whatever the ledger holds", async () => {
+      await row("heartbeat-wake", "channel:CONE", { input: 100, cache_read: 900, cache_write: 0 });
+      expect(await status()).not.toContain("the cache served");
+    });
+    test("on: each channel's wakes and compactions of the last day give one share; other channels, older runs and a channel with none give nothing", async () => {
+      process.env.SLAUDE_CHANNEL_STABLE_PREFIX = "on";
+      await row("heartbeat-wake", "channel:CONE", { input: 100, cache_read: 800, cache_write: 100 });
+      await row("channel-compact", "channel-compact:CONE", { input: 0, cache_read: 1000, cache_write: 0 });
+      await row("heartbeat-wake", "channel:CTWO", { input: 5000, cache_read: 0, cache_write: 0 }, NOW.getTime() - 2 * 86_400_000);
+      const t = await status();
+      // 1800 of 2000 input tokens came from the cache.
+      expect(t).toContain("<#CONE>: no wake yet; last day the cache served 90% of 2,000 input tokens in wakes and compactions");
+      expect(t).toContain("<#CTWO>: no wake yet\n");
+    });
+  });
   describe("channel compaction", () => {
     afterEach(() => delete process.env.SLAUDE_CHANNEL_COMPACT);
     test("off: no session line and no compaction line", async () => {

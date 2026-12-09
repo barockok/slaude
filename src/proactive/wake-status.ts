@@ -8,11 +8,22 @@ import * as Runs from "../db/background-runs";
 import * as ChannelWake from "../db/channel-wake-state";
 import { env } from "../config/env";
 import { estimateTokens } from "./channel-compact";
+import { channelWakeScope } from "./channel-wake";
 import { channelSessionWakes, wakesSwitchedOff } from "../soul/proactive";
 
 const usd = (n: number): string => `$${n.toFixed(2)}`;
 const when = (ms: number | null): string => (ms === null ? "never" : new Date(ms).toISOString().slice(0, 16).replace("T", " ") + " UTC");
 const WEEK_MS = 7 * 86_400_000;
+const DAY_MS = 86_400_000;
+
+/** `; cache read share ...` for one channel's wake and compaction runs that started in the last day, or "" when they read nothing. */
+function cacheShare(runs: Runs.BackgroundRun[], channel: string, nowMs: number): string {
+  const mine = runs.filter((r) => r.outcome && r.startedAt >= nowMs - DAY_MS && (r.scope === channelWakeScope(channel) || r.scope === `channel-compact:${channel}`));
+  const read = mine.reduce((n, r) => n + r.tokens.cache_read, 0);
+  const total = mine.reduce((n, r) => n + r.tokens.input + r.tokens.cache_read + r.tokens.cache_write, 0);
+  if (total <= 0) return "";
+  return `; last day the cache served ${Math.round((100 * read) / total)}% of ${total.toLocaleString("en-US")} input tokens in wakes and compactions`;
+}
 
 export async function wakeStatusText(a: { personaId: string; agentId: string; managerId: string | null; budget: BudgetConfig; now: Date }): Promise<string> {
   const today = localDay(a.now, a.budget.timeZone);
@@ -39,6 +50,9 @@ export async function wakeStatusText(a: { personaId: string; agentId: string; ma
     let line = s && s.lastWakeAt !== null ? `<#${channel}>: last wake ${when(s.lastWakeAt)} (${s.lastOutcome ?? "running"}); next check: ${when(s.nextCheckAt)}; failures in a row: ${s.failures}` : `<#${channel}>: no wake yet`;
     // The session's size and what keeping it small has cost, when automatic compaction is watching.
     if (compacting) line += `; session about ${estimateTokens(s).toLocaleString("en-US")} tokens, ${s?.compactions ?? 0} compactions (${usd(s?.compactCostUsd ?? 0)} in all), last ${when(s?.lastCompactAt ?? null)}`;
+    // With the stable prefix on: how much of what the channel's wakes and compactions read in the last day came from the
+    // cache, from the ledger rows' token counts. People's turns are not in the ledger, so they are not in this share.
+    if (env.channelCompact.stablePrefix() === "on") line += cacheShare(runs, channel, a.now.getTime());
     lines.push(line);
   }
   const wakes = runs.filter((r) => r.pass === "heartbeat-wake" && r.outcome && r.outcome !== "skipped-budget");
