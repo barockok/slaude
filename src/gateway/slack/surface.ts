@@ -6,7 +6,7 @@ import { checkUploadUrl } from "../upload/url";
 import { deliver, formatOutbound, outbound, OutboundRefusal, TRACKER_HIDDEN, type OutboundKind, type OutboundOptions } from "./outbound";
 import { SLACK_SURFACE_ID } from "../core/surface";
 import { messageAuthor, messageToText } from "./message-text";
-import { slackMessage } from "./format";
+import { agentMessage } from "./identity-footnote";
 import type {
   ApprovalRequest,
   ApprovalResult,
@@ -46,6 +46,10 @@ export class SlackSurface implements Surface {
     return this.#resolve();
   }
 
+  #thread() {
+    return { channel: this.#b.conversationId, threadTs: this.#b.threadRef ?? null };
+  }
+
   #opts(kind: OutboundKind): OutboundOptions {
     const b = this.#b;
     return {
@@ -62,13 +66,14 @@ export class SlackSurface implements Surface {
     };
   }
 
-  async #post(text: string): Promise<string> {
-    const r = await this.#client.chat.postMessage({ channel: this.#b.conversationId, thread_ts: this.#b.threadRef, ...slackMessage(text, { flag: env.slackMarkdownBlocks() }), mrkdwn: true }); // outbound: surface reply, edit and upload caption through deliver(); runtime and tracker text through outbound() too
+  /** `kind`: the agent's chat message (carries the identity footnote when on); null: the runtime's own text. */
+  async #post(text: string, kind: OutboundKind | null = null): Promise<string> {
+    const r = await this.#client.chat.postMessage({ channel: this.#b.conversationId, thread_ts: this.#b.threadRef, ...(await agentMessage(text, { kind, sentThread: this.#b.threadRef, lockThread: this.#thread() })), mrkdwn: true }); // outbound: surface reply, edit and upload caption through deliver(); runtime and tracker text through outbound() too
     return String(r.ts);
   }
 
-  async #update(ref: string, text: string): Promise<void> {
-    await this.#client.chat.update({ channel: this.#b.conversationId, ts: ref, ...slackMessage(text, { flag: env.slackMarkdownBlocks(), update: true }) }); // outbound: surface reply, edit and upload caption through deliver(); runtime and tracker text through outbound() too
+  async #update(ref: string, text: string, kind: OutboundKind | null = null): Promise<void> {
+    await this.#client.chat.update({ channel: this.#b.conversationId, ts: ref, ...(await agentMessage(text, { kind, sentThread: this.#b.threadRef, lockThread: this.#thread(), update: true })) }); // outbound: surface reply, edit and upload caption through deliver(); runtime and tracker text through outbound() too
   }
 
   /** A todo or task list: model-written items through the reply rules; nobody holds it, so a deny or approve hides it. */
@@ -80,7 +85,10 @@ export class SlackSurface implements Surface {
   async reply({ text, runtime, tracker }: { text: string; runtime?: boolean; tracker?: boolean }): Promise<{ ref: string; note?: string }> {
     if (tracker) return { ref: await this.#post(await this.#tracker(text)) };
     if (runtime) return { ref: await this.#post(formatOutbound(text, "runtime", this.#persona)) };
-    const r = await deliver(text, this.#opts("reply"), { post: (t) => this.#post(t), edit: (ref, t) => this.#update(ref, t) });
+    const r = await deliver(text, this.#opts("reply"), {
+      post: (t, m) => this.#post(t, m?.notice ? null : "reply"),
+      edit: (ref, t, m) => this.#update(ref, t, m?.notice ? null : "reply"),
+    });
     if (!r.ok) throw new OutboundRefusal(r.error);
     return { ref: r.ref ?? "", ...(r.note ? { note: r.note } : {}) };
   }
@@ -127,10 +135,10 @@ export class SlackSurface implements Surface {
     if (tracker) return this.#update(ref, await this.#tracker(text));
     if (runtime) return this.#update(ref, formatOutbound(text, "runtime", this.#persona));
     const write = async (t: string) => {
-      await this.#update(ref, t);
+      await this.#update(ref, t, "edit");
       return ref;
     };
-    const r = await deliver(text, { ...this.#opts("edit"), ref }, { post: write, edit: (_r, t) => this.#update(ref, t) });
+    const r = await deliver(text, { ...this.#opts("edit"), ref }, { post: (t) => write(t), edit: (_r, t, m) => this.#update(ref, t, m?.notice ? null : "edit") });
     if (!r.ok) throw new OutboundRefusal(r.error);
     return r.note ? { note: r.note } : undefined;
   }
