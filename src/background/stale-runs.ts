@@ -6,6 +6,7 @@
  * as free and never stays open in the ledger.
  *
  *   skill-check   open over SKILL_CHECK_STALE_MS (1 h: a check turn is minutes at most);
+ *   channel-compact  the same hour (a compaction is minutes, and it holds its channel until it ends);
  *   every other   open over RUN_STALE_MS (2 h: a pass is bounded by its max-turns cap).
  *
  * The scheduler calls it every tick.
@@ -19,7 +20,7 @@ import { SKILL_CHECK, SKILL_CHECK_STALE_MS } from "./skill-check";
 /** A non-skill-check run open longer than this lost its finish. */
 export const RUN_STALE_MS = 2 * 60 * 60_000;
 
-const staleAfter = (pass: string): number => (pass === SKILL_CHECK ? SKILL_CHECK_STALE_MS : RUN_STALE_MS);
+const staleAfter = (pass: string): number => (pass === SKILL_CHECK || pass === "channel-compact" ? SKILL_CHECK_STALE_MS : RUN_STALE_MS);
 
 /** End every stale open run as `error`. Returns how many ended. */
 export async function sweepStaleRuns(now: Date = new Date()): Promise<number> {
