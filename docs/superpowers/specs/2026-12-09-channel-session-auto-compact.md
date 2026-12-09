@@ -1,0 +1,181 @@
+# Channel session auto-compaction
+
+**Date:** 2026-12-09
+**Status:** design. Nothing built. Section 8 lists what must be measured before the build.
+
+## 1. Problem
+
+A channel session (spec 2026-11-10) records every root message of its channel. A message that
+does not start a turn is delivered through the suppress path: the `UserPromptSubmit` hook returns
+`continue: false`, so the entry lands in the transcript and no model runs.
+
+A disengaged thread uses the same path and has never been a problem. Three things differ:
+
+| | Thread | Proactive channel |
+|---|---|---|
+| Lifetime | hours or days | never ends, until `/new` |
+| Recorded | one topic, after the agent joined | every root message, every topic |
+| Who reads the backlog | a person's turn, no per-run cap, once | a wake, on a schedule, under a per-run cap, every time |
+
+Each wake starts its own process and resumes the whole transcript. Wakes are far apart, so the
+prompt cache is most likely cold. The cost of a wake is therefore the size of the transcript, and
+the transcript only grows. In a busy channel a wake spends its cap (`SLAUDE_WAKE_MAX_USD`) reading
+history, ends as `stopped-budget`, backs off, and after three failures the manager is told to run
+`/new` (`src/proactive/channel-wake.ts`). The runtime knows the cause and asks a person to fix it.
+
+## 2. Goal
+
+- A wake's input size has an upper bound that does not depend on how busy the channel is.
+- The recording mechanism does not change. Threads and channels keep one principle.
+- Tidying is never paid from a wake's own cap, and its cost is recorded and visible.
+
+Not goals: making thread replies visible to a wake, replacing the transcript with a ledger, a
+code-built brief. Section 9 keeps those as a later phase.
+
+## 3. Design in one paragraph
+
+The gateway keeps an estimate of each channel session's context size. When the estimate crosses a
+threshold, at any time, it starts a compaction run: its own ledger pass (`channel-compact`), with
+its own cap, that sends `/compact` with fixed instructions to the session and records what it
+cost. A wake that is due while the session is over the threshold waits for the compaction first.
+
+## 4. Size estimate
+
+The exact size is known only after a model call: `TokenBudget.snapshot().totalInput`, from the
+result message. A recording adds tokens with no model call, so between calls the size is estimated.
+
+- `exact`: `totalInput` of the session's last result, with its time.
+- `recorded`: characters of every recording delivered since then, divided by 4.
+- `estimate = exact + recorded`.
+
+State lives beside the wake state, one row per agent and channel (`channel_wake_state`, new
+columns): `ctx_tokens_exact`, `ctx_recorded_chars`, `ctx_measured_at`. The gateway updates
+`ctx_recorded_chars` where it delivers a recording, and resets it when a result arrives for the
+session (the event follower already carries the usage snapshot in the gateway role). A session
+with no result yet has `exact = 0`.
+
+The estimate may be wrong by a wide margin (attachments, envelope text, non-Latin text). That is
+acceptable: it decides when to tidy, never what to keep. The run's own result corrects it.
+
+## 5. Trigger
+
+Checked in three places, all on the gateway:
+
+1. after a recording is delivered;
+2. after any result on a channel session (a root turn or a wake);
+3. before a wake starts (`startChannelWake`).
+
+Compaction starts when all of these hold:
+
+- `estimate >= threshold`;
+- no turn and no wake is running on the session, and no compaction run is open for it;
+- the last compaction of this channel started more than the minimum gap ago;
+- the budget pool has room (section 7).
+
+At point 3, a session over the threshold makes the wake return `busy` after the compaction is
+started: the channel stays due and the wake runs on the next scheduler tick, on the smaller
+transcript. A compaction that cannot start for budget does not block the wake.
+
+Configuration:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `SLAUDE_CHANNEL_COMPACT` | `off` | `off`, `shadow` (count what would run, run nothing), `on` |
+| `SLAUDE_CHANNEL_COMPACT_TOKENS` | `60000` | threshold on the estimate |
+| `SLAUDE_CHANNEL_COMPACT_MIN_GAP_MINUTES` | `30` | least time between two compactions of one channel |
+| `SLAUDE_CHANNEL_COMPACT_MAX_USD` | `1` | cap of one compaction run |
+
+A channel may override the threshold in agent.yaml: `channels.<ref>.compactAt: <tokens>`.
+`0` switches compaction off for that channel. The SDK's own auto-compaction stays as it is; it is
+the backstop near the window's limit, and this threshold is meant to sit far below it.
+
+## 6. The compaction run
+
+- A new pass name, `channel-compact`, opened with `startSkillCheck` and closed with
+  `finishSkillCheck`, scope `channel-compact:<channel>`. One open run per session.
+- It goes through the path a person's `/compact` already uses: `triggerCommand` on a live
+  session, or a dispatch of `/compact` that boots one (gateway role: `queueDispatch`). The
+  difference is the origin: no person, no route, nothing posted, no reaction. It follows the rules
+  of a recording at idle (spec 2026-11-10, "A recording cannot merge with a mention").
+- A person's message that arrives during the run waits for it, as it waits for a wake. A wake
+  waits too. The run never starts while either is in flight.
+- The command carries fixed instructions, written once in `src/background/prompts/`:
+
+  Keep, word for word where it is short: open questions to the agent and who asked; who is waiting
+  on the agent and since when; promises the agent made; decisions and approvals with the `user_id`
+  that gave them; the last `finish_round` text; names, ids, links and numbers still in use. Drop:
+  greetings, chatter, resolved topics, repeated alerts (keep one line with the count).
+
+  An approval is kept only as a fact about the past ("approved by <id> at <time>"). The wake
+  prompt already says an approval counts only from a message's own envelope, so a summary line can
+  never grant one. A test must hold this.
+
+- The run ends on the session's next result or compact boundary. Its cost and usage come from that
+  result. On success the estimate is replaced by the measured size.
+- Outcomes: `ok`, `stopped-budget`, `error`, `noop` (the session was already small). After two
+  failures in a row for one channel the manager gets one private notice, and compaction for that
+  channel pauses for a day. The existing "run `/new`" notice stays for that case only.
+
+## 7. Cost tracking
+
+- **Ledger:** every run is a `background_runs` row with pass `channel-compact`, its cost and
+  usage. It counts against the proactive pool when the pools are split
+  (`SLAUDE_PROACTIVE_BUDGET_USD`), since it is a cost of being proactive in that channel.
+  `PASS_FLOOR` gets an entry so the first run has an estimate.
+- **Not the wake's cap:** the run has its own query and its own `maxBudgetUsd`
+  (`SLAUDE_CHANNEL_COMPACT_MAX_USD`). A wake's `SLAUDE_WAKE_MAX_USD` is never spent on it.
+- **Metrics:**
+  - `slaude_channel_compact_total{agent, result}` (`ok`, `noop`, `stopped-budget`, `error`,
+    `skipped-budget`, `skipped-gap`, `shadow`);
+  - `slaude_channel_compact_cost_usd{agent}` histogram;
+  - `slaude_channel_compact_tokens{agent, when}` histogram, `when` is `before` or `after`;
+  - `slaude_channel_session_estimate_tokens{agent}` histogram, observed at each check.
+  No channel label, as with the wake metrics.
+- **Per channel:** `channel_wake_state` gains `compactions`, `compact_cost_usd` (running sum) and
+  `last_compact_at`. `/heartbeat status` at a channel's root shows them, with the current estimate.
+- **Log:** one line per run: channel, tokens before and after, cost, duration.
+
+## 8. To measure before the build
+
+One experiment against the real CLI, on a transcript of realistic size (about 100k tokens of
+recorded messages plus some real turns):
+
+1. Does `/compact <instructions>` work on a resumed headless session, and does the result message
+   carry `total_cost_usd` and usage for it?
+2. What does one compaction cost at 60k and at 150k tokens?
+3. Do suppressed entries reach the summary? They are user entries with no assistant reply.
+4. Does `maxBudgetUsd` stop a compaction, and in what state is the transcript afterwards?
+5. What does a wake's first model call cost on the same session before and after? This is the
+   number that says whether the design pays for itself.
+6. Does a pushed `/compact` consume an entry in the suppress matcher? (The 2026-11-10 note says
+   `UserPromptSubmit` does not fire for a raw `/compact`. Confirm for the dispatched form.)
+
+If 1 or 3 fails, the fallback is a restart on a seed: archive the transcript as `/new` does and
+start the next session with the last `finish_round` text and the checklist page.
+
+## 9. Later, only if the numbers ask for it
+
+- Compaction still reads every message once, so its cost follows the channel's volume. If that is
+  too much in the busiest channels: stop recording unmentioned root messages into the transcript,
+  keep them in a gateway ledger, and give a wake a code-built brief of fixed size.
+- A wake does not see thread replies. A ledger would fix that too.
+- Skip a wake when nothing was recorded since the last one and nothing is due.
+
+## 10. Rollout
+
+Release candidate (schema, agent loop). Migration: the new columns on `channel_wake_state`, on both
+schemas. `shadow` first on one persona: compare the estimate with the measured size at each
+result, and count how often a run would start. Then `on` for that persona's busiest channel.
+Rollback is `SLAUDE_CHANNEL_COMPACT=off`; a compacted transcript stays compacted.
+
+## 11. Tests
+
+- The estimate: recordings add, a result resets, a session with no result starts at zero.
+- The trigger at each of the three points; not while a turn, a wake or another compaction runs;
+  the minimum gap; no room in the pool.
+- A wake due over the threshold starts the compaction and stays due.
+- A person's message during a compaction waits and then gets its own route.
+- The run posts nothing and reacts to nothing.
+- Ledger row, pool accounting and the per-channel sums after `ok`, `stopped-budget`, `error`.
+- A summary line that claims an approval grants nothing.
+- Gateway role: the same cases through `queueDispatch` in the HA harness.
