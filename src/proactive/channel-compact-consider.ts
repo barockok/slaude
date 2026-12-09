@@ -53,9 +53,9 @@ export type ConsiderResult = CompactDecision & { started?: true };
 
 /**
  * Decide for one channel session and count the result. Returns the decision, or null when
- * the mode is `off`. With the mode `shadow` a decision to compact is counted as `shadow-soft`
- * or `shadow-hard` and nothing runs. With `on` the compaction is started and counted as
- * `started-soft` or `started-hard` (`started: true` in the result); a start that did not happen
+ * the mode is `off`. With the mode `shadow` a decision to compact is counted as `shadow-soft`,
+ * `shadow-hard` or `shadow-unmeasured` and nothing runs. With `on` the compaction is started and counted as
+ * `started-soft`, `started-hard` or `started-unmeasured` (`started: true` in the result); a start that did not happen
  * is counted by the run itself (`skipped-busy`, `skipped-budget`) or as `skipped-unavailable`.
  */
 export async function considerCompaction(i: ConsiderInput): Promise<ConsiderResult | null> {
@@ -63,6 +63,10 @@ export async function considerCompaction(i: ConsiderInput): Promise<ConsiderResu
   const state = i.state === undefined ? await ChannelWake.get(i.agentId, i.channelId) : i.state;
   const limits = thresholds(i.personaId, i.channelId);
   const estimate = estimateTokens(state);
+  // A session an upgrade found with a transcript and no measured size would be loaded whole by its next wake.
+  // Asked at that point only, and never of a session already compacted once (the `compacted` event measures it).
+  const unmeasured =
+    !!limits && i.point === "before-wake" && (state?.ctxTokensExact ?? null) === null && (state?.compactions ?? 0) === 0 && (await Sessions.channelSessionStarted({ personaId: i.personaId || "default", channelId: i.channelId, teamId: i.teamId }));
   const decision = decide({
     estimate,
     thresholds: limits,
@@ -72,6 +76,7 @@ export async function considerCompaction(i: ConsiderInput): Promise<ConsiderResu
     minGapMs: env.channelCompact.minGapMinutes() * 60_000,
     turnRunning: i.turnRunning,
     runOpen: !!state?.compactRunId,
+    unmeasured,
     now: i.now,
   });
   if (limits) metric.channelSessionEstimateTokens.observe(estimate, { agent: i.agentId });

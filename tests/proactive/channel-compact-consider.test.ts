@@ -5,6 +5,8 @@
  */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { db } from "../../src/db/schema";
+import * as Sessions from "../../src/db/sessions";
+import { setCompactStarter } from "../../src/proactive/channel-compact-consider";
 import * as ChannelWake from "../../src/db/channel-wake-state";
 import { backgroundAgentId } from "../../src/background/skill-check";
 import { metrics } from "../../src/metrics";
@@ -149,6 +151,70 @@ describe("before a wake", () => {
     const under = counted("under");
     await onBeforeWake({ ...base, state: null });
     expect(counted("under")).toBe(under + 1);
+  });
+});
+
+describe("a session with a transcript and no measured size", () => {
+  const TEAM = "T0TEAM";
+  async function session(started: boolean) {
+    await db.run("DELETE FROM sessions");
+    const row = await Sessions.createForThread({ thread: { team_id: TEAM, channel_id: "C1", thread_ts: "channel:C1", persona_id: "default" }, model: "m", working_dir: "/tmp" });
+    if (started) await Sessions.markStarted(row.id);
+  }
+  const unmeasuredState = async () => {
+    await ChannelWake.noteRecorded(A, "C1", 10, NOW);
+    return (await ChannelWake.get(A, "C1"))!;
+  };
+
+  test("shadow: counted as shadow-unmeasured before a wake", async () => {
+    await session(true);
+    const state = await unmeasuredState();
+    const n = counted("shadow-unmeasured");
+    expect(await onBeforeWake({ ...base, teamId: TEAM, state })).toBe(false);
+    expect(counted("shadow-unmeasured")).toBe(n + 1);
+  });
+  test("a new session (no transcript yet) is left alone", async () => {
+    await session(false);
+    const state = await unmeasuredState();
+    const n = counted("shadow-unmeasured");
+    await onBeforeWake({ ...base, teamId: TEAM, state });
+    expect(counted("shadow-unmeasured")).toBe(n);
+    expect(counted("under")).toBeGreaterThan(0);
+  });
+  test("a session already measured, or already compacted once, is not asked again", async () => {
+    await session(true);
+    await ChannelWake.noteMeasured(A, "C1", 100, NOW);
+    const n = counted("shadow-unmeasured");
+    await onBeforeWake({ ...base, teamId: TEAM, state: (await ChannelWake.get(A, "C1"))! });
+    await db.run("UPDATE channel_wake_state SET ctx_tokens_exact = NULL, compactions = 1");
+    await onBeforeWake({ ...base, teamId: TEAM, state: (await ChannelWake.get(A, "C1"))! });
+    expect(counted("shadow-unmeasured")).toBe(n);
+  });
+  test("a result or a recording never starts one for it", async () => {
+    await session(true);
+    await unmeasuredState();
+    const n = counted("shadow-unmeasured");
+    await considerCompaction({ ...base, point: "result", turnRunning: false, teamId: TEAM });
+    await considerCompaction({ ...base, point: "recording", turnRunning: false, teamId: TEAM });
+    expect(counted("shadow-unmeasured")).toBe(n);
+  });
+  test("on: a compaction is started, counted as started-unmeasured, and the wake defers", async () => {
+    process.env.SLAUDE_CHANNEL_COMPACT = "on";
+    await session(true);
+    const state = await unmeasuredState();
+    const asked: unknown[] = [];
+    const unset = setCompactStarter(async (req) => {
+      asked.push(req);
+      return "started";
+    });
+    try {
+      const n = counted("started-unmeasured");
+      expect(await onBeforeWake({ ...base, teamId: TEAM, state })).toBe(true);
+      expect(asked).toHaveLength(1);
+      expect(counted("started-unmeasured")).toBe(n + 1);
+    } finally {
+      unset();
+    }
   });
 });
 

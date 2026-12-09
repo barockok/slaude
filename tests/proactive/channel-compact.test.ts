@@ -11,6 +11,7 @@ const base: DecideInput = {
   minGapMs: 30 * MIN,
   turnRunning: false,
   runOpen: false,
+  unmeasured: false,
   now: 10_000_000_000,
 };
 const d = (over: Partial<DecideInput>) => decide({ ...base, ...over });
@@ -80,5 +81,26 @@ describe("decide", () => {
   });
   test("a zero gap never blocks", () => {
     expect(d({ estimate: 70_000, minGapMs: 0, lastCompactAt: base.now })).toEqual({ act: "compact", reason: "soft" });
+  });
+  describe("a session never measured", () => {
+    const u = (over: Partial<DecideInput>) => d({ unmeasured: true, estimate: 0, point: "before-wake", ...over });
+    test("is compacted first, at the before-wake point only", () => {
+      expect(u({})).toEqual({ act: "compact", reason: "unmeasured" });
+      expect(u({ point: "result" })).toEqual({ act: "none", reason: "under" });
+      expect(u({ point: "recording" })).toEqual({ act: "none", reason: "under" });
+    });
+    test("a measured session is not touched by the flag being false", () => {
+      expect(d({ unmeasured: false, point: "before-wake", estimate: 0 })).toEqual({ act: "none", reason: "under" });
+    });
+    test("a threshold crossing keeps its own reason", () => {
+      expect(u({ estimate: 200_000 })).toEqual({ act: "compact", reason: "hard" });
+    });
+    test("the usual guards still apply", () => {
+      expect(u({ thresholds: null })).toEqual({ act: "none", reason: "off" });
+      expect(u({ turnRunning: true })).toEqual({ act: "none", reason: "busy" });
+      expect(u({ runOpen: true })).toEqual({ act: "none", reason: "open-run" });
+      expect(u({ lastCompactAt: base.now - MIN })).toEqual({ act: "none", reason: "gap" });
+      expect(u({ compactFailures: 2, lastCompactAt: base.now - 31 * MIN })).toEqual({ act: "none", reason: "paused" });
+    });
   });
 });

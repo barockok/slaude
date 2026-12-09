@@ -47,7 +47,7 @@ export type CompactPoint = "recording" | "result" | "before-wake";
  * Why nothing is done, or what triggered it. `under` also covers a soft crossing at a point
  * where only the hard threshold acts. `off`: no thresholds for the channel.
  */
-export type CompactReason = "under" | "soft" | "hard" | "gap" | "busy" | "open-run" | "paused" | "off";
+export type CompactReason = "under" | "soft" | "hard" | "unmeasured" | "gap" | "busy" | "open-run" | "paused" | "off";
 
 export interface DecideInput {
   estimate: number;
@@ -61,6 +61,8 @@ export interface DecideInput {
   turnRunning: boolean;
   /** A compaction run is open for the session. */
   runOpen: boolean;
+  /** The session has a transcript but its size has never been measured (an upgrade left it without one). */
+  unmeasured: boolean;
   now: number;
 }
 
@@ -70,7 +72,7 @@ export interface CompactDecision {
 }
 
 /**
- * Soft acts only at a result (the cache is warm), hard at any point. Whatever the
+ * Soft acts only at a result (the cache is warm), hard at any point, an unmeasured session before a wake. Whatever the
  * threshold, nothing starts while two failures in a row pause the channel, while a turn
  * or a run is going, or inside the minimum gap since the last compaction.
  */
@@ -78,10 +80,12 @@ export function decide(i: DecideInput): CompactDecision {
   if (!i.thresholds) return { act: "none", reason: "off" };
   const hard = i.estimate >= i.thresholds.hard;
   const soft = i.estimate >= i.thresholds.soft && i.point === "result";
-  if (!hard && !soft) return { act: "none", reason: "under" };
+  // A session with a transcript and no measured size is compacted before its wake loads it whole.
+  const unmeasured = i.unmeasured && i.point === "before-wake";
+  if (!hard && !soft && !unmeasured) return { act: "none", reason: "under" };
   if (i.compactFailures >= 2 && i.lastCompactAt !== null && i.now - i.lastCompactAt < PAUSE_MS) return { act: "none", reason: "paused" };
   if (i.turnRunning) return { act: "none", reason: "busy" };
   if (i.runOpen) return { act: "none", reason: "open-run" };
   if (i.lastCompactAt !== null && i.now - i.lastCompactAt < i.minGapMs) return { act: "none", reason: "gap" };
-  return { act: "compact", reason: hard ? "hard" : "soft" };
+  return { act: "compact", reason: hard ? "hard" : soft ? "soft" : "unmeasured" };
 }
