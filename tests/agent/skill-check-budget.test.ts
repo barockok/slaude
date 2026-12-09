@@ -611,5 +611,8 @@ describe("turnModelTokens", () => {
     it("a shrunk total (a new process) is empty, never negative", () => {
       expect(turnModelTokens(mu("a", 10, 1), mu("a", 1000, 100), usage(0, 0))).toEqual({});
     });
+    it("one model that shrank while another grew is inconsistent: empty, not the growth alone", () => {
+      expect(turnModelTokens({ ...mu("a", 10, 1), ...mu("b", 500, 50) }, { ...mu("a", 1000, 100), ...mu("b", 100, 10) }, usage(0, 0))).toEqual({});
+    });
   });
 });

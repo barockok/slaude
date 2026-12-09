@@ -98,6 +98,18 @@ describe("startChannelCompaction", () => {
     expect(counted("skipped-budget")).toBe(before + 1);
   });
 
+  test("no model for the run (an unpriced model today): counted skipped-model, no claim, nothing dispatched", async () => {
+    const { t, sent } = fakeTransport();
+    const startRun = (async () => ({ ok: false, reason: "model" })) as unknown as typeof startSkillCheck;
+    const before = counted("skipped-model");
+    const budget = counted("skipped-budget");
+    expect(await startChannelCompaction(REQ, { transport: t, startRun })).toBe("no-model");
+    expect(sent).toHaveLength(0);
+    expect(await ChannelWake.get(A, "C1")).toBeNull();
+    expect(counted("skipped-model")).toBe(before + 1);
+    expect(counted("skipped-budget")).toBe(budget);
+  });
+
   test("the run is for the compact pass and the channel's scope", async () => {
     const seen: unknown[] = [];
     const { t } = fakeTransport();

@@ -4,6 +4,7 @@
  * is settled by the stale sweep. The prompt it carries is held to the spec's rules here too.
  */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as Settle from "../../src/proactive/compact-settle";
 import { db } from "../../src/db/schema";
 import * as Runs from "../../src/db/background-runs";
 import * as ChannelWake from "../../src/db/channel-wake-state";
@@ -87,6 +88,57 @@ describe("a compaction run ends", () => {
     expect(await sweepStaleRuns(new Date(NOW.getTime() + 3 * 3_600_000))).toBe(1);
     expect((await Runs.get(id))?.outcome).toBe("error");
     expect(await ChannelWake.get(A, "C1")).toMatchObject({ compactFailures: 1, compactRunId: null });
+  });
+});
+
+describe("a settle that fails never breaks the run's end", () => {
+  test("finishSkillCheck still returns ok with its cost, and logs the failure", async () => {
+    const id = await openRun();
+    const errors: string[] = [];
+    const errSpy = spyOn(console, "error").mockImplementation((...a: unknown[]) => void errors.push(a.join(" ")));
+    const settle = spyOn(Settle, "settleCompactRun").mockRejectedValue(new Error("db went away"));
+    try {
+      const done = await finish(id, "ok");
+      expect(done.ok).toBe(true);
+      expect(done.ok && done.costUsd).toBeCloseTo(0.15, 9);
+      expect(errors.some((l) => l.includes("could not settle the compaction") && l.includes("db went away"))).toBe(true);
+    } finally {
+      settle.mockRestore();
+      errSpy.mockRestore();
+    }
+    // The ledger row is closed; the channel still holds the run for the sweep to free.
+    expect((await Runs.get(id))?.outcome).toBe("ok");
+    expect((await ChannelWake.get(A, "C1"))?.compactRunId).toBe(id);
+  });
+
+  test("the stale sweep logs it, ends the run as error and does not throw", async () => {
+    const id = await openRun("C1", NOW.getTime());
+    const errors: string[] = [];
+    const errSpy = spyOn(console, "error").mockImplementation((...a: unknown[]) => void errors.push(a.join(" ")));
+    const warnSpy = spyOn(console, "warn").mockImplementation(() => {});
+    const settle = spyOn(Settle, "settleCompactRun").mockRejectedValue("plain string failure");
+    try {
+      expect(await sweepStaleRuns(new Date(NOW.getTime() + 3 * 3_600_000))).toBe(1);
+      expect(errors.some((l) => l.includes("could not settle the lost compaction") && l.includes("plain string failure"))).toBe(true);
+    } finally {
+      settle.mockRestore();
+      errSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
+    expect((await Runs.get(id))?.outcome).toBe("error");
+    expect((await ChannelWake.get(A, "C1"))?.compactFailures).toBe(0);
+  });
+});
+
+describe("the stale sweep and a compaction run", () => {
+  test("a run open over an hour is closed as error, frees the channel and counts a failure; a younger one is left", async () => {
+    const old = await openRun("C1", NOW.getTime() - 90 * 60_000);
+    const young = await openRun("C2", NOW.getTime() - 10 * 60_000);
+    expect(await sweepStaleRuns(NOW)).toBe(1);
+    expect((await Runs.get(old))?.outcome).toBe("error");
+    expect(await ChannelWake.get(A, "C1")).toMatchObject({ compactRunId: null, compactFailures: 1, compactions: 0 });
+    expect((await Runs.get(young))?.outcome).toBeNull();
+    expect((await ChannelWake.get(A, "C2"))?.compactRunId).toBe(young);
   });
 });
 
