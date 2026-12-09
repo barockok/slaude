@@ -199,9 +199,12 @@ jobs:
         # never covers it. Re-run the files that exercise it with coverage and upload them under their own flag;
         # Codecov merges flags, so the patch check sees these lines. Not the whole suite: the shards above stay
         # coverage-free (bunfig.ci-shard.toml), and this step takes seconds.
+        # The channel compaction's files are here too: the deploy tests import those modules without calling them,
+        # and Bun's lcov then lists an uncalled function's continuation lines as missed, lines the sqlite job's
+        # report does not list at all. Running their own tests here executes them on Postgres as well.
         env:
           SLAUDE_DB: pg
-        run: bun --config=bunfig.ci-shard.toml test --coverage --coverage-reporter=lcov --coverage-dir=coverage-pg tests/persona/run-sync-rollback.test.ts tests/gateway/deploy/api.test.ts
+        run: bun --config=bunfig.ci-shard.toml test --coverage --coverage-reporter=lcov --coverage-dir=coverage-pg tests/persona/run-sync-rollback.test.ts tests/gateway/deploy/api.test.ts tests/db/channel-wake-state.test.ts tests/proactive/compact-settle.test.ts tests/proactive/channel-compact-run.test.ts tests/agent/compact-run.test.ts tests/agent/skill-check-budget.test.ts tests/background/budget.test.ts
       - name: Upload Postgres-only coverage to Codecov
         if: always()
         continue-on-error: true

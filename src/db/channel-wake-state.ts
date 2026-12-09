@@ -218,3 +218,56 @@ export async function channelOfRun(runId: string): Promise<string | null> {
   const r = await db.one<{ channel_id: string }>(`SELECT channel_id FROM channel_wake_state WHERE open_run_id = ?`, [runId]);
   return r?.channel_id ?? null;
 }
+
+/**
+ * A compaction is starting: this ledger run takes the channel. False when a run still open
+ * holds it (two starts can both pass the open-run check; only one may own the row). A run that
+ * has ended, or is unknown, can be replaced. Never touches the wake's own columns.
+ */
+export async function noteCompactStart(agentId: string, channelId: string, runId: string, now: number, teamId?: string | null): Promise<boolean> {
+  const res = await db.run(
+    `INSERT INTO channel_wake_state (agent_id, channel_id, compact_run_id, updated_at, boundary_id)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (agent_id, channel_id) DO UPDATE SET
+       boundary_id = COALESCE(channel_wake_state.boundary_id, excluded.boundary_id),
+       compact_run_id = excluded.compact_run_id,
+       updated_at = excluded.updated_at
+     WHERE channel_wake_state.compact_run_id IS NULL
+        OR NOT EXISTS (SELECT 1 FROM background_runs r WHERE r.id = channel_wake_state.compact_run_id AND r.outcome IS NULL)`,
+    [agentId, channelId, runId, now, boundaryOnly(teamId, channelId)],
+  );
+  return res.changes > 0;
+}
+
+/** A compaction was claimed and then never ran (a turn began first): the channel is free again. Only while this run holds it. */
+export async function undoCompactStart(agentId: string, channelId: string, runId: string, now: number): Promise<void> {
+  await db.run(`UPDATE channel_wake_state SET compact_run_id = NULL, updated_at = ? WHERE agent_id = ? AND channel_id = ? AND compact_run_id = ?`, [now, agentId, channelId, runId]);
+}
+
+/** The channel whose compaction is still open on this ledger run, or null once settled or replaced. */
+export async function channelOfCompactRun(agentId: string, runId: string): Promise<string | null> {
+  const r = await db.one<{ channel_id: string }>(`SELECT channel_id FROM channel_wake_state WHERE agent_id = ? AND compact_run_id = ?`, [agentId, runId]);
+  return r?.channel_id ?? null;
+}
+
+/**
+ * The compaction's run ended: its cost adds to the channel's total, `last_compact_at` is now,
+ * the failure count restarts on success and grows otherwise, and the channel is free. Only while
+ * this run holds the channel; returns that channel, or null when it no longer does.
+ */
+export async function noteCompactSettled(agentId: string, runId: string, s: { ok: boolean; costUsd: number }, now: number): Promise<string | null> {
+  const channel = await channelOfCompactRun(agentId, runId);
+  if (!channel) return null;
+  const res = await db.run(
+    `UPDATE channel_wake_state SET
+       compact_cost_usd = compact_cost_usd + ?,
+       compactions = compactions + ?,
+       last_compact_at = ?,
+       compact_failures = CASE WHEN ? = 1 THEN 0 ELSE compact_failures + 1 END,
+       compact_run_id = NULL,
+       updated_at = ?
+     WHERE agent_id = ? AND channel_id = ? AND compact_run_id = ?`,
+    [Math.max(0, s.costUsd), s.ok ? 1 : 0, now, s.ok ? 1 : 0, now, agentId, channel, runId],
+  );
+  return res.changes > 0 ? channel : null;
+}

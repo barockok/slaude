@@ -130,3 +130,16 @@ describe("earlier lines and names", () => {
     ])).toEqual({ UALICE: "alice" });
   });
 });
+
+describe("a compacted event", () => {
+  test("adds nothing: the compacting divider already marked it, and the sizes are not shown", () => {
+    const before = build([{ type: "compacting", trigger: "manual" }]);
+    const items = build([
+      { type: "compacting", trigger: "manual" },
+      { type: "compacted", trigger: "manual", preTokens: 90_000, postTokens: 12_000 },
+    ]);
+    expect(items.map((i) => i.kind)).toEqual(before.map((i) => i.kind));
+    expect(items.filter((i) => i.kind === "compacting")).toHaveLength(1);
+    expect(build([{ type: "compacted", trigger: "auto" }])).toEqual([]);
+  });
+});

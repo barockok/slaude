@@ -76,7 +76,7 @@ const personaOf = (claims: JobClaims): string => claims.persona || "default";
  * POST /v1/background/turn/finish — finish the background-turn run the job
  * carries (a promise check, phase E, or a heartbeat ask/act turn). Only the run
  * id signed into the token as `bgRun` may be finished, and only while it is an
- * open `commitment`, `heartbeat-turn` or `heartbeat-wake` run of the token persona's agent;
+ * open `commitment`, `heartbeat-turn`, `heartbeat-wake` or `channel-compact` run of the token persona's agent;
  * anything else is 409. Priced with the gateway's
  * table, as the skill check's finish.
  */

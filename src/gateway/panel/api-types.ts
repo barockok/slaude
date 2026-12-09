@@ -387,6 +387,7 @@ export type SessionEvent =
   | { type: "error"; sessionId: string; error: string; code?: string; jobId?: string }
   | { type: "tokenUsage"; sessionId: string; snapshot: SessionUsageSnapshot }
   | { type: "compacting"; sessionId: string; trigger: "manual" | "auto" }
+  | { type: "compacted"; sessionId: string; trigger: "manual" | "auto"; preTokens?: number; postTokens?: number }
   // A Slack message delivered to the session (text redacted). Display only:
   // the model gets the message through its turn, never through this event.
   // `surface` says where it was said; events written before it existed have none (read as Slack).

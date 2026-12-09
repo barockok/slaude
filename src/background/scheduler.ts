@@ -62,6 +62,7 @@ import { backgroundAgentId, finishSkillCheck, startSkillCheck } from "./skill-ch
 import { runDueCommitments, type PromiseTransport } from "../proactive/promises";
 import { readPingPrefs } from "../proactive/prefs";
 import type { WakeDeps, WakeResult, WakeTransport } from "../proactive/wake";
+import type { CompactTransport } from "../proactive/channel-compact-run";
 import { runChannelWakeNow, runChannelWakes } from "../proactive/channel-wake";
 import { parseManager } from "../soul/proactive";
 import type { BrainOpCall } from "../knowledge/memory-trail";
@@ -456,6 +457,8 @@ export interface SchedulerSlack {
   promises?: PromiseTransport;
   /** How a channel's wake reaches its session. Absent: nobody wakes. */
   wake?: WakeTransport;
+  /** How a channel session's compaction reaches its session. Absent: nothing is compacted. */
+  compact?: CompactTransport;
   /** The manager and the backup manager (who may decide manager proposals). */
   managers: () => string[];
   /** Whom the weekly digest goes to: the manager, else the backup manager. */

@@ -48,6 +48,37 @@ describe("/heartbeat status", () => {
     expect(t).not.toContain("Mode:");
     expect(t).not.toContain("Last wake:");
   });
+  describe("channel compaction", () => {
+    afterEach(() => delete process.env.SLAUDE_CHANNEL_COMPACT);
+    test("off: no session line and no compaction line", async () => {
+      await ledger("channel-compact", 0.2, "ok");
+      await ChannelWake.noteMeasured("A1", "CONE", 45_000, NOW.getTime());
+      const t = await status();
+      expect(t).not.toContain("session about");
+      // The 7 day line is about runs that happened, whatever the mode now.
+      expect(t).toContain("1 compactions");
+    });
+    test("shadow or on: each channel shows its size estimate, count, cost and last time", async () => {
+      process.env.SLAUDE_CHANNEL_COMPACT = "on";
+      await ChannelWake.noteMeasured("A1", "CONE", 45_000, NOW.getTime());
+      await ChannelWake.noteRecorded("A1", "CONE", 2500, NOW.getTime());
+      const run = await Runs.start({ agentId: "A1", pass: "channel-compact", scope: "channel-compact:CONE", day: "2026-10-26", startedAt: NOW.getTime() });
+      await ChannelWake.noteCompactStart("A1", "CONE", run, NOW.getTime());
+      await ChannelWake.noteCompactSettled("A1", run, { ok: true, costUsd: 0.25 }, NOW.getTime());
+      const t = await status();
+      // 45000 plus 2500 characters at the default 2.5 per token.
+      expect(t).toContain("<#CONE>: no wake yet; session about 46,000 tokens, 1 compactions ($0.25 in all), last 2026-10-26 12:00 UTC");
+      expect(t).toContain("<#CTWO>: no wake yet; session about 0 tokens, 0 compactions ($0.00 in all), last never");
+    });
+    test("the week's compactions: count, median, highest, failures; a refused one is not counted", async () => {
+      await ledger("channel-compact", 0.1, "ok");
+      await ledger("channel-compact", 0.3, "ok");
+      await ledger("channel-compact", 0.2, "error");
+      await ledger("channel-compact", 0, "skipped-budget");
+      const t = await status();
+      expect(t).toContain("Last 7 days: 3 compactions, median $0.20, highest $0.30, 1 failed");
+    });
+  });
   test("one shared budget; a global Enabled: yes alone lists no channel", async () => {
     __setProactiveSoulSource(() => "## Proactive\n- Enabled: yes\n");
     const t = await status({ budget: { limitUsd: 1, timeZone: "UTC" } });

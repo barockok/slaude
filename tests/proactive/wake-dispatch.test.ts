@@ -142,6 +142,48 @@ describe("the mono gateway's proactive transport", () => {
     expect(metas[0]).toMatchObject({ channelId: "C1", threadTs: "channel:C1", userId: AGENT_ID, postTarget: "channel", channelSession: true, wake: { maxBudgetUsd: 1 }, backgroundRunId: "run-c", origin: "cron" });
   });
 
+  test("a channel compaction: queued with its run, as a channel session turn, and with no wake caps", async () => {
+    const metas: DispatchMeta[] = [];
+    const texts: string[] = [];
+    const qd = {
+      dispatch: async (_s: unknown, text: string, meta: DispatchMeta) => void (texts.push(text), metas.push(meta)),
+      abort: async () => {},
+      pubsub: { close: async () => {} },
+      turns: { close: async () => {}, hasPending: async () => false },
+      registry: { close: async () => {}, liveLabels: async () => [] },
+      close: async () => {},
+    } as unknown as QueueDispatch;
+    h = createGateway(agent, slackTransport(), { queueDispatch: qd });
+    const redis = spyOn(RedisConn, "getRedis").mockReturnValue({ exists: async () => 0 } as never);
+    try {
+      await h.__compact!.dispatch({ teamId: "T", channelId: "C1", threadTs: "channel:C1", personaId: "default", agentId: AGENT_ID }, "/compact keep things", { runId: "run-k", agentId: AGENT_ID });
+    } finally {
+      redis.mockRestore();
+    }
+    expect(texts).toEqual(["/compact keep things"]);
+    expect(metas[0]).toMatchObject({ channelId: "C1", threadTs: "channel:C1", userId: AGENT_ID, postTarget: "channel", channelSession: true, backgroundRunId: "run-k", origin: "cron" });
+    // No wake: the node boots the session as its normal kind and sets no budget cap.
+    expect(metas[0]!.wake).toBeUndefined();
+  });
+
+  test("mono: a channel compaction's send is not awaited, and carries its run and no wake", async () => {
+    let wake: unknown = "unset";
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    agent.sendMessage = async (sid: string, text: string, opts?: { backgroundRun?: BackgroundTurnRun; wake?: unknown }) => {
+      wake = opts?.wake;
+      sent.push({ sid, text, ...(opts?.backgroundRun ? { run: opts.backgroundRun } : {}) });
+      await held;
+    };
+    h = createGateway(agent, slackTransport());
+    await h.__compact!.dispatch({ teamId: "T", channelId: "C1", threadTs: "channel:C1", personaId: "default", agentId: AGENT_ID }, "/compact x", { runId: "run-m", agentId: AGENT_ID });
+    await Bun.sleep(0);
+    expect(sent[0]!.text).toBe("/compact x");
+    expect(sent[0]!.run?.runId).toBe("run-m");
+    expect(wake).toBeUndefined();
+    release();
+  });
+
   test("a job token for a channel wake carries the channel session onto the tool plane", () => {
     h = createGateway(agent, slackTransport());
     const ctx = h.__v1SlackCtx!({ tenant: "t", persona: "default", session: "s", team: "T", channel: "C1", thread: "channel:C1", initiator: AGENT_ID, scope: "turn", job: "j", runAs: "", lock: null, sessionConfigFp: "", wake: true, bgRun: "run-c", post: "channel" } as never);

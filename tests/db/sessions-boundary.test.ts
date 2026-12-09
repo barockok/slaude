@@ -310,7 +310,7 @@ describe("guard: who may assign boundary_id and locator on an existing row", () 
     "src/db/mention-only.ts": 2,
     "src/db/commitments.ts": 2,
     "src/db/environments.ts": 4,
-    "src/db/channel-wake-state.ts": 5, // noteRecorded and noteMeasured COALESCE the boundary like the earlier three
+    "src/db/channel-wake-state.ts": 6, // noteRecorded and noteMeasured COALESCE the boundary like the earlier three
     "src/db/memory-scopes.ts": 1, // a read: `WHERE agent_id = ? AND boundary_id = ?` on the places registry (no existing row is assigned)
   };
   const root = join(import.meta.dir, "../..");

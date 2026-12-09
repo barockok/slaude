@@ -140,3 +140,71 @@ describe("nextCharsPerToken", () => {
     expect(S.nextCharsPerToken({ previousExact: 0, newExact: 1_000, recordedChars: 100_000, stored: 2 })).toBe(4);
   });
 });
+
+describe("channel compaction runs", () => {
+  const T0 = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+  const open = () => Runs.start({ agentId: "A1", pass: "channel-compact", scope: "channel-compact:C1", day: "2026-10-26", startedAt: 100 });
+  beforeEach(async () => {
+    await db.run("DELETE FROM background_runs");
+  });
+
+  test("a start takes the channel; a second start while the run is open loses", async () => {
+    const a = await open();
+    const b = await open();
+    expect(await S.noteCompactStart("A1", "C1", a, 100)).toBe(true);
+    expect(await S.noteCompactStart("A1", "C1", b, 110)).toBe(false);
+    expect((await S.get("A1", "C1"))?.compactRunId).toBe(a);
+    expect(await S.channelOfCompactRun("A1", a)).toBe("C1");
+    expect(await S.channelOfCompactRun("A1", b)).toBeNull();
+  });
+  test("a closed or unknown run's claim can be replaced", async () => {
+    const a = await open();
+    expect(await S.noteCompactStart("A1", "C1", a, 100)).toBe(true);
+    await Runs.finish(a, { tokens: T0, costUsd: 0, outcome: "error" });
+    const b = await open();
+    expect(await S.noteCompactStart("A1", "C1", b, 200)).toBe(true);
+    await db.run("UPDATE channel_wake_state SET compact_run_id = 'gone' WHERE agent_id = 'A1'");
+    expect(await S.noteCompactStart("A1", "C1", a, 300)).toBe(true);
+  });
+  test("a start leaves the wake's own columns alone", async () => {
+    await S.noteStart("A1", "C1", "h", "wake1", 100);
+    const a = await open();
+    await S.noteCompactStart("A1", "C1", a, 150);
+    const s = await S.get("A1", "C1");
+    expect(s?.checklistHash).toBe("h");
+    expect(s?.lastWakeAt).toBe(100);
+  });
+  test("undo frees the channel only for the run that holds it", async () => {
+    const a = await open();
+    await S.noteCompactStart("A1", "C1", a, 100);
+    await S.undoCompactStart("A1", "C1", "someone-else", 110);
+    expect((await S.get("A1", "C1"))?.compactRunId).toBe(a);
+    await S.undoCompactStart("A1", "C1", a, 120);
+    expect((await S.get("A1", "C1"))?.compactRunId).toBeNull();
+  });
+  test("a success adds its cost, counts, stamps the time, clears failures and frees the channel", async () => {
+    const a = await open();
+    await S.noteCompactStart("A1", "C1", a, 100);
+    await db.run("UPDATE channel_wake_state SET compact_failures = 1 WHERE agent_id = 'A1'");
+    expect(await S.noteCompactSettled("A1", a, { ok: true, costUsd: 0.25 }, 500)).toBe("C1");
+    const s = await S.get("A1", "C1");
+    expect(s).toMatchObject({ compactions: 1, compactCostUsd: 0.25, lastCompactAt: 500, compactFailures: 0, compactRunId: null });
+  });
+  test("a failure adds its cost and a failure, and does not count as a compaction", async () => {
+    const a = await open();
+    await S.noteCompactStart("A1", "C1", a, 100);
+    await S.noteCompactSettled("A1", a, { ok: false, costUsd: 0.1 }, 500);
+    const b = await open();
+    await S.noteCompactStart("A1", "C1", b, 600);
+    await S.noteCompactSettled("A1", b, { ok: false, costUsd: 0.2 }, 700);
+    expect(await S.get("A1", "C1")).toMatchObject({ compactions: 0, compactFailures: 2, lastCompactAt: 700 });
+    expect((await S.get("A1", "C1"))?.compactCostUsd).toBeCloseTo(0.3, 9);
+  });
+  test("a run that no longer holds the channel settles nothing", async () => {
+    const a = await open();
+    await S.noteCompactStart("A1", "C1", a, 100);
+    await S.undoCompactStart("A1", "C1", a, 110);
+    expect(await S.noteCompactSettled("A1", a, { ok: true, costUsd: 1 }, 200)).toBeNull();
+    expect((await S.get("A1", "C1"))?.compactions).toBe(0);
+  });
+});

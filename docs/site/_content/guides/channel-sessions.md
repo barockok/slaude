@@ -133,17 +133,44 @@ The budget cap on a wake counts only that wake: a resumed process starts its spe
 
 If a channel is mostly noise, this mode is the wrong fit. Keep the default and mention the agent when you need it.
 
-## 8. Sensitive work belongs in a thread
+## 8. Automatic compaction
+
+A channel session never ends, so its transcript only grows. With `SLAUDE_CHANNEL_COMPACT=on` the gateway keeps it small.
+
+What triggers it:
+
+- The gateway keeps an estimate of the session's size in tokens. It adds the text of every message it records, and replaces the estimate with the exact size after each turn.
+- Past the soft threshold (`SLAUDE_CHANNEL_COMPACT_TOKENS`, 60000 by default) it compacts just after a turn ends, while the prompt cache is warm.
+- Past the hard threshold (twice that, or `SLAUDE_CHANNEL_COMPACT_HARD_TOKENS`) it compacts at any time. A wake that finds the session over it waits, and runs on a later tick.
+- It never starts while a turn or a wake is running, within `SLAUDE_CHANNEL_COMPACT_MIN_GAP_MINUTES` of the last compaction, or while the day's proactive budget is spent.
+- A channel can set its own soft threshold with `compactAt` in agent.yaml. `0` switches it off for that channel.
+
+What it does:
+
+- It runs the CLI's `/compact` in the channel's own session. Nothing is posted and no reaction is set. A message from a person during the run waits for it, as it waits for a wake.
+- The instructions ask the agent to keep, word for word where short: open questions and who asked them, who is waiting and since when, promises it made, decisions and approvals with the `user_id` that gave them, its last `finish_round` text, and the names, ids, links and numbers still in use.
+- An approval is kept only as a fact about the past. It grants nothing later: an approval counts only from a message's own envelope.
+- Greetings, chatter, resolved topics and repeated alerts are dropped.
+
+Where its cost shows:
+
+- `/heartbeat status` lists each channel's estimated size, its number of compactions, their total cost and the time of the last one. It also has a 7 day line with the count, the median and the highest cost.
+- The background ledger has one `channel-compact` run per compaction. It counts in the proactive budget pool, like a wake.
+- Metrics: `slaude_channel_compact_cost_usd`, `slaude_channel_compact_tokens` (before and after) and `slaude_channel_compact_total`.
+
+If a compaction fails twice in a row, that channel is paused for a day and the manager gets one private message. `/new` in the channel starts the session over.
+
+## 9. Sensitive work belongs in a thread
 
 Every root turn and wake runs as the agent, so no person's credentials are involved. But the agent's own tool results stay in the shared session, and a later speaker in the channel could ask about them. Do sensitive work in a `/1on1` thread, where the session belongs to one person.
 
-## 9. Switching the mode
+## 10. Switching the mode
 
 - **On:** existing threads keep working under their own keys.
 - **Off:** set `Mode` absent and `Enabled: no`, or remove the block. The channel session goes dormant. Root messages return to today's path, and the session is not deleted.
 - **On again:** the same session resumes. Use `/new` to start clean instead.
 
-## 10. Node version
+## 11. Node version
 
 On a multi-node deployment, a job on a channel session goes only to nodes that advertise `channel-session/1`. If none is available, the turn fails visibly instead of falling back to a thread, which would split the conversation. Upgrade every node before you turn the mode on for a channel.
 

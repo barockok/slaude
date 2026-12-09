@@ -143,7 +143,8 @@ import type { GateAction, ImplicitLevel, Trust } from "../gate/types";
 import { providerSecretResolver } from "../api/tenants";
 import { parseRef } from "../../secrets";
 import { channelWorkspaceDir, proactiveWorkspaceDir } from "../../agent/workspace-claim";
-import { onRecordingDelivered, onSessionResult } from "../../proactive/channel-compact-consider";
+import { onRecordingDelivered, onSessionCompacted, onSessionResult, setCompactStarter } from "../../proactive/channel-compact-consider";
+import { startChannelCompaction, type CompactTransport } from "../../proactive/channel-compact-run";
 import { channelSessionKey, isChannelSessionKey, isRootChannelEvent, neutraliseEnvelopeTags, refusalAtRoot } from "./channel-session";
 import { routeReload } from "./reload-route";
 import { runBoxCommand } from "./box-command";
@@ -260,6 +261,8 @@ export interface GatewayHandle {
   /** Test seam: how this gateway delivers promise checks (phase E). */
   __promises?: PromiseTransport;
   __wake?: WakeTransport;
+  /** Test seam: how this gateway delivers a channel compaction. */
+  __compact?: CompactTransport;
   /** TEST SEAM: the mono process's voice call registry. */
   __voiceCalls?: VoiceCalls;
   /** TEST/SIM SEAM ONLY. Drive the natural-language connect path (what the
@@ -1257,7 +1260,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
    * thread only) creates its session in the agent's proactive folder.
    */
   const dispatchThreadTurn = async (
-    target: { teamId: string; channelId: string; threadTs: string; personaId: string | undefined; userId: string; engage?: boolean; appId?: string | null; sharedFolder?: boolean; wake?: WakeRunOptions; channelSession?: boolean },
+    target: { teamId: string; channelId: string; threadTs: string; personaId: string | undefined; userId: string; engage?: boolean; appId?: string | null; sharedFolder?: boolean; wake?: WakeRunOptions; channelSession?: boolean; compact?: boolean },
     envelope: string,
     run: { runId: string; agentId: string },
     pass: TurnPass,
@@ -1291,7 +1294,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       personaId: persona,
       origin: "cron",
     };
-    ctx.requestApproval = target.wake
+    ctx.requestApproval = target.wake || target.compact
       ? refuseApprovalInWake
       : (req) => approvals.request({ channel: ctx.channel, threadTs: ctx.threadTs, sessionId: session.id, app, ...req, persona: ctx.personaId });
     if (target.wake) ctx.wake = { runId: run.runId, deps: wakeToolDeps, channelSession: channelId };
@@ -1304,7 +1307,8 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     if (target.channelSession && ((await channelTurnRunning(session.id)) || channelTurnPending(session.id))) throw new WakeTargetBusyError(`channel session ${session.id}: a turn is running`);
     const route: SessionRoute = { ctx, surface: wrapSurface(surfaceForCtx(ctx), session.id), spoke: false, silent: true };
     routes.set(session.id, route);
-    if (target.channelSession) holdRouteForChannelWake(session.id, route, target.wake?.maxMinutes);
+    // A compaction holds the route for its own limit and no more; a wake for its wall clock plus a margin.
+    if (target.channelSession) holdRouteForChannelWake(session.id, route, target.compact ? { exactMinutes: env.channelCompact.maxMinutes() } : target.wake?.maxMinutes);
     if (queueDispatch) {
       try {
         await queueDispatch.dispatch(session, envelope, {
@@ -1324,7 +1328,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         if (target.channelSession) endChannelWake(session.id, route);
         throw e;
       }
-    } else if (pass === "heartbeat-turn" || pass === "heartbeat-wake") {
+    } else if (pass === "heartbeat-turn" || pass === "heartbeat-wake" || pass === "channel-compact") {
       // Not awaited: the turn may wait for the agent's proactive folder (one
       // turn there at a time), and a round dispatching several items must not
       // block on it. A turn that then fails leaves its run to the stale sweep.
@@ -1341,6 +1345,12 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
   };
   // A channel's wake: a turn in that channel's session. Its only way to speak
   // is proactive_post. On a node the signed `wake` claim carries that rule.
+  /** Whether a turn or wake runs on a channel's session now (the persona's session, or none yet). */
+  const channelSessionBusy = async (target: { teamId: string; channelId: string; personaId: string }): Promise<boolean> => {
+    const session = await Sessions.findByThread({ team_id: target.teamId, channel_id: target.channelId, thread_ts: channelSessionKey(target.channelId), persona_id: target.personaId || "default" });
+    if (!session) return false;
+    return channelTurnRunning(session.id);
+  };
   backgroundSlack.wake = {
     dispatch: async (target, envelope, run, caps) => {
       const persona = target.personaId && target.personaId !== "default" ? target.personaId : undefined;
@@ -1351,12 +1361,23 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         "heartbeat-wake",
       );
     },
-    busy: async (target) => {
-      const session = await Sessions.findByThread({ team_id: target.teamId, channel_id: target.channelId, thread_ts: channelSessionKey(target.channelId), persona_id: target.personaId || "default" });
-      if (!session) return false;
-      return channelTurnRunning(session.id);
-    },
+    busy: channelSessionBusy,
   };
+  // A channel session's compaction: the same silent held route as a wake, with no wake caps, so the
+  // session boots as its normal kind. The input is `/compact ...`; nothing is posted.
+  backgroundSlack.compact = {
+    dispatch: async (target, input, run) => {
+      const persona = target.personaId && target.personaId !== "default" ? target.personaId : undefined;
+      await dispatchThreadTurn(
+        { teamId: target.teamId, channelId: target.channelId, threadTs: target.threadTs, personaId: persona, userId: target.agentId, appId: null, channelSession: true, compact: true },
+        input,
+        run,
+        "channel-compact",
+      );
+    },
+    busy: channelSessionBusy,
+  };
+  const unsetCompactStarter = env.role() === "node" ? () => {} : setCompactStarter((req) => startChannelCompaction(req, { transport: backgroundSlack.compact! }));
   // Promise checks (phase E): a due commitment's check turn goes into the
   // thread that made the promise, through the cron path (a route bound like a
   // cron run's, origin cron; the queue in the gateway role, this process in
@@ -1493,9 +1514,11 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
   const CHANNEL_WAKE_MARGIN_MINUTES = 15;
   const CHANNEL_WAKE_NO_CLOCK_MINUTES = 120;
   /** A channel session's wake owns the route until it ends: done, error, or a failure to start. */
-  const holdRouteForChannelWake = (sessionId: string, route: SessionRoute, maxMinutes: number | undefined): void => {
+  const holdRouteForChannelWake = (sessionId: string, route: SessionRoute, limit: number | undefined | { exactMinutes: number }): void => {
     route.wakeHold = [];
-    const minutes = maxMinutes && maxMinutes > 0 ? maxMinutes + CHANNEL_WAKE_MARGIN_MINUTES : CHANNEL_WAKE_NO_CLOCK_MINUTES;
+    const exact = typeof limit === "object" ? limit.exactMinutes : 0;
+    const maxMinutes = typeof limit === "object" ? 0 : limit;
+    const minutes = exact > 0 ? exact : maxMinutes && maxMinutes > 0 ? maxMinutes + CHANNEL_WAKE_MARGIN_MINUTES : CHANNEL_WAKE_NO_CLOCK_MINUTES;
     route.wakeHoldTimer = setTimeout(() => endChannelWake(sessionId, route), minutes * 60_000);
     route.wakeHoldTimer.unref?.();
   };
@@ -2760,6 +2783,8 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     // with no route still have a size. A recorded input's result carries zero usage and is ignored.
     // Never awaited, never throws (shadow release of the channel compaction).
     if (e.type === "tokenUsage" && e.snapshot.totalInput > 0) void onSessionResult({ sessionId: e.sessionId, totalInput: e.snapshot.totalInput });
+    // A compaction finished (a person's `/compact`, the CLI's own, or this runtime's): the size after it is the new measure.
+    if (e.type === "compacted") void onSessionCompacted({ sessionId: e.sessionId, ...(e.preTokens !== undefined ? { preTokens: e.preTokens } : {}), ...(e.postTokens !== undefined ? { postTokens: e.postTokens } : {}) });
     const route = routes.get(e.sessionId);
     if (!route) return;
 
@@ -5898,6 +5923,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       pluginInventory?.stop();
       boxInventory?.stop();
       unsetMergeNoticeSender();
+      unsetCompactStarter();
       if (panelSweeper) clearInterval(panelSweeper);
       await panelResumeUnsub?.().catch(() => {});
       await panelHoldUnsub?.().catch(() => {});
@@ -5918,6 +5944,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     __resolveMcp: (sessionId: string) => mcpResolver(sessionId),
     __promises: backgroundSlack.promises!,
     __wake: backgroundSlack.wake!,
+    __compact: backgroundSlack.compact!,
     __voiceCalls: voiceCalls,
     __brainGate: async (sessionId: string) => {
       const route = routes.get(sessionId);
