@@ -252,8 +252,10 @@ export async function channelOfCompactRun(agentId: string, runId: string): Promi
 
 /**
  * The compaction's run ended: its cost adds to the channel's total, `last_compact_at` is now,
- * the failure count restarts on success and grows otherwise, and the channel is free. Only while
- * this run holds the channel; returns that channel, or null when it no longer does.
+ * the failure count restarts on success and grows otherwise, and the channel is free. A success
+ * also clears the wake failure streak when that streak is budget stops (`last_outcome` is
+ * `stopped-budget`): the session they blame is now small. A streak of any other outcome stays.
+ * Only while this run holds the channel; returns that channel, or null when it no longer does.
  */
 export async function noteCompactSettled(agentId: string, runId: string, s: { ok: boolean; costUsd: number }, now: number): Promise<string | null> {
   const channel = await channelOfCompactRun(agentId, runId);
@@ -264,10 +266,11 @@ export async function noteCompactSettled(agentId: string, runId: string, s: { ok
        compactions = compactions + ?,
        last_compact_at = ?,
        compact_failures = CASE WHEN ? = 1 THEN 0 ELSE compact_failures + 1 END,
+       failures = CASE WHEN ? = 1 AND last_outcome = 'stopped-budget' THEN 0 ELSE failures END,
        compact_run_id = NULL,
        updated_at = ?
      WHERE agent_id = ? AND channel_id = ? AND compact_run_id = ?`,
-    [Math.max(0, s.costUsd), s.ok ? 1 : 0, now, s.ok ? 1 : 0, now, agentId, channel, runId],
+    [Math.max(0, s.costUsd), s.ok ? 1 : 0, now, s.ok ? 1 : 0, s.ok ? 1 : 0, now, agentId, channel, runId],
   );
   return res.changes > 0 ? channel : null;
 }

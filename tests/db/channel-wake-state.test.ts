@@ -200,6 +200,26 @@ describe("channel compaction runs", () => {
     expect(await S.get("A1", "C1")).toMatchObject({ compactions: 0, compactFailures: 2, lastCompactAt: 700 });
     expect((await S.get("A1", "C1"))?.compactCostUsd).toBeCloseTo(0.3, 9);
   });
+  test("a successful compaction clears a budget failure streak, and only that", async () => {
+    const settle = async (outcome: string, ok: boolean) => {
+      await S.noteSettled("A1", "C1", { outcome, failures: 4, nextCheckAt: null }, 50);
+      const a = await open();
+      await S.noteCompactStart("A1", "C1", a, 100);
+      await S.noteCompactSettled("A1", a, { ok, costUsd: 0 }, 500);
+      return S.get("A1", "C1");
+    };
+    expect(await settle("stopped-budget", true)).toMatchObject({ failures: 0, lastOutcome: "stopped-budget" });
+    expect(await settle("error", true)).toMatchObject({ failures: 4 });
+    expect(await settle("stopped-budget", false)).toMatchObject({ failures: 4 });
+  });
+  test("a run that no longer holds the channel leaves a budget streak alone", async () => {
+    await S.noteSettled("A1", "C1", { outcome: "stopped-budget", failures: 4, nextCheckAt: null }, 50);
+    const a = await open();
+    await S.noteCompactStart("A1", "C1", a, 100);
+    await S.undoCompactStart("A1", "C1", a, 110);
+    await S.noteCompactSettled("A1", a, { ok: true, costUsd: 0 }, 500);
+    expect((await S.get("A1", "C1"))?.failures).toBe(4);
+  });
   test("a run that no longer holds the channel settles nothing", async () => {
     const a = await open();
     await S.noteCompactStart("A1", "C1", a, 100);
