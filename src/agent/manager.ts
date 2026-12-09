@@ -201,7 +201,9 @@ export type AgentEvent =
   // (gateway/core/failure-codes.ts). `jobId` lets the gateway post once per job.
   | { type: "error"; sessionId: string; error: string; code?: FailureCode; jobId?: string; /** Settle the turn (reaction, status line) but post no failure text: its notice was already posted. */ quiet?: boolean }
   | { type: "tokenUsage"; sessionId: string; snapshot: UsageSnapshot }
-  | { type: "compacting"; sessionId: string; trigger: "manual" | "auto" };
+  | { type: "compacting"; sessionId: string; trigger: "manual" | "auto" }
+  // The CLI finished compacting (its `compact_boundary` message). The sizes are in tokens; post may be absent.
+  | { type: "compacted"; sessionId: string; trigger: "manual" | "auto"; preTokens?: number; postTokens?: number };
 
 /**
  * A ledger run a delivered input carries (sendMessage's `backgroundRun`):
@@ -2752,6 +2754,19 @@ export class AgentManager extends EventEmitter {
         }
         if (deferredReload && live) this.reload(sessionId);
         this.#releaseIfIdle(sessionId, live);
+        break;
+      }
+      case "system": {
+        if ((msg as { subtype?: string }).subtype !== "compact_boundary") break;
+        const meta = (msg as { compact_metadata?: { trigger?: string; pre_tokens?: number; post_tokens?: number } }).compact_metadata;
+        if (!meta) break;
+        this.emit("event", {
+          type: "compacted",
+          sessionId,
+          trigger: meta.trigger === "auto" ? "auto" : "manual",
+          ...(typeof meta.pre_tokens === "number" ? { preTokens: meta.pre_tokens } : {}),
+          ...(typeof meta.post_tokens === "number" ? { postTokens: meta.post_tokens } : {}),
+        } satisfies AgentEvent);
         break;
       }
       default:

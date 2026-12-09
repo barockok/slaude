@@ -167,6 +167,7 @@ export function buildItems(entries: StreamEntry[], gates: AuditEventView[], sent
       case "compacting":
         out.push({ kind: "compacting", key: id, at, trigger: e.trigger });
         break;
+      case "compacted":
       case "tokenUsage":
         break;
     }
