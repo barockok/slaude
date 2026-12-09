@@ -16,6 +16,8 @@ import { finishSkillCheck, startSkillCheck } from "../background/skill-check";
 import { claimedAt, claimSlot } from "../db/background-slots";
 import * as Runs from "../db/background-runs";
 import * as ChannelWake from "../db/channel-wake-state";
+import { env } from "../config/env";
+import { PAUSE_MS } from "./channel-compact";
 import { onBeforeWake } from "./channel-compact-consider";
 import { channelSessionKey, neutraliseEnvelopeTags } from "../gateway/core/channel-session";
 import type { AppRef } from "../gateway/core/transport";
@@ -144,8 +146,12 @@ async function startChannelWake(r: Run, d: Job, managerId: string, app: AppRef, 
     console.log(`${tag}: <#${d.channel}> has a turn running; its wake waits`);
     return "busy";
   }
-  // Shadow release: the session's size is checked here and counted. Nothing runs and the wake goes on.
-  await onBeforeWake({ personaId: r.personaId, channelId: d.channel, teamId: app.teamId, agentId: r.agentId, now, state: d.state });
+  // The session's size is checked here. A hard decision starts a compaction and the wake waits: the channel stays due.
+  if (await onBeforeWake({ personaId: r.personaId, channelId: d.channel, teamId: app.teamId, agentId: r.agentId, now, state: d.state })) {
+    count("busy");
+    console.log(`${tag}: <#${d.channel}> is being compacted first; its wake waits`);
+    return "busy";
+  }
   const left = await (deps.left ?? ((p, a, at) => spendLeft(budgetConfigFor(p), a, "heartbeat-wake", at)))(r.personaId, r.agentId, r.now);
   const run = await (deps.startRun ?? startSkillCheck)({ personaId: r.personaId, model: personaDefaultModel(named), scope: channelWakeScope(d.channel), pass: "heartbeat-wake" });
   if (!run.ok) {
@@ -221,6 +227,10 @@ export async function runChannelWakes(r: Run, deps: WakeDeps): Promise<WakeResul
       } else {
         await tellManagerOnce(r, `wake-failures:${channel}`, `My last ${state.failures} recurring checks in <#${channel}> failed (last result: ${line(state.lastOutcome) || "unknown"}). Please take a look.`, notice);
       }
+    }
+    // Two compactions failed in a row: they pause for a day (see decide), and the manager hears once.
+    if (state && env.channelCompact.mode() !== "off" && state.compactFailures >= 2 && state.lastCompactAt !== null && now - state.lastCompactAt < PAUSE_MS) {
+      await tellManagerOnce(r, `compact-failures:${channel}`, `Automatic tidying of the session in <#${channel}> failed twice in a row, so it is paused for a day. \`/new\` in the channel starts the session over.`, notice);
     }
     const gate = wakeDue(state, hash, now, cfg);
     count(gate.reason);

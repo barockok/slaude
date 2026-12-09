@@ -23,6 +23,7 @@ import * as Posts from "../../src/db/proactive-posts";
 import { wakeStatusText } from "../../src/proactive/wake-status";
 import { fakeBrain } from "../memory/fake-brain";
 import { metrics } from "../../src/metrics";
+import { setCompactStarter } from "../../src/proactive/channel-compact-consider";
 
 const AGENT = "U0AGENT";
 const MGR = "U0MANAGER";
@@ -98,6 +99,83 @@ describe("compaction check before a wake", () => {
     expect(await runChannelWakes(group, deps)).toBe("woke");
     expect(counted("shadow-hard")).toBe(hard + 1);
     expect(sent).toHaveLength(1);
+  });
+
+  describe("with the mode on", () => {
+    let unset: () => void;
+    let asked: unknown[];
+    let answer: "started" | "busy";
+    beforeEach(() => {
+      process.env.SLAUDE_CHANNEL_COMPACT = "on";
+      process.env.SLAUDE_CHANNEL_COMPACT_TOKENS = "1000";
+      process.env.SLAUDE_CHANNEL_COMPACT_HARD_TOKENS = "5000";
+      asked = [];
+      answer = "started";
+      unset = setCompactStarter(async (req) => {
+        asked.push(req);
+        return answer;
+      });
+    });
+    afterEach(() => unset());
+
+    test("a hard decision that started a compaction defers the wake: nothing dispatched, no run opened, the channel stays due", async () => {
+      const { deps, sent } = harness();
+      await ChannelWake.noteMeasured(AGENT, "C1", 9000, NOW.getTime() - H);
+      const started = counted("started-hard");
+      expect(await runChannelWakes(group, deps)).toBe("busy");
+      expect(asked).toHaveLength(1);
+      expect(counted("started-hard")).toBe(started + 1);
+      expect(sent).toHaveLength(0);
+      expect(await openRuns()).toHaveLength(0);
+      const st = await ChannelWake.get(AGENT, "C1");
+      expect(st?.lastWakeAt).toBeNull();
+      // Once the compaction is done and the size is small, the wake runs on a later tick.
+      await ChannelWake.noteMeasured(AGENT, "C1", 3000, NOW.getTime());
+      expect(await runChannelWakes(group, deps)).toBe("woke");
+      expect(sent).toHaveLength(1);
+    });
+
+    test("a hard decision whose compaction could not start lets the wake run", async () => {
+      answer = "busy";
+      const { deps, sent } = harness();
+      await ChannelWake.noteMeasured(AGENT, "C1", 9000, NOW.getTime() - H);
+      expect(await runChannelWakes(group, deps)).toBe("woke");
+      expect(sent).toHaveLength(1);
+    });
+
+    test("a soft size is not compacted before a wake", async () => {
+      const { deps, sent } = harness();
+      await ChannelWake.noteMeasured(AGENT, "C1", 3000, NOW.getTime() - H);
+      expect(await runChannelWakes(group, deps)).toBe("woke");
+      expect(asked).toHaveLength(0);
+      expect(sent).toHaveLength(1);
+    });
+
+    test("two failed compactions in a row: one private notice to the manager, plain, per day", async () => {
+      const { deps, posted } = harness();
+      await db.run(`INSERT INTO channel_wake_state (agent_id, channel_id, compact_failures, last_compact_at, updated_at) VALUES (?, ?, 2, ?, ?)`, [AGENT, "C1", NOW.getTime() - H, NOW.getTime()]);
+      await runChannelWakes(group, deps);
+      await runChannelWakes(group, deps);
+      const notices = posted.filter((p) => p.text.includes("Automatic tidying"));
+      expect(notices).toHaveLength(1);
+      expect(notices[0]!.channel).toBe(MGR);
+      expect(notices[0]!.text).toContain("<#C1>");
+      expect(notices[0]!.text).toContain("failed twice in a row");
+      expect(notices[0]!.text).toContain("paused for a day");
+      expect(notices[0]!.text).toContain("/new");
+    });
+
+    test("one failure, or a pause that is over, or the mode off: no notice", async () => {
+      const { deps, posted } = harness();
+      await db.run(`INSERT INTO channel_wake_state (agent_id, channel_id, compact_failures, last_compact_at, updated_at) VALUES (?, ?, 1, ?, ?)`, [AGENT, "C1", NOW.getTime() - H, NOW.getTime()]);
+      await runChannelWakes(group, deps);
+      await db.run(`UPDATE channel_wake_state SET compact_failures = 2, last_compact_at = ? WHERE agent_id = ?`, [NOW.getTime() - 48 * H, AGENT]);
+      await runChannelWakes(group, deps);
+      process.env.SLAUDE_CHANNEL_COMPACT = "off";
+      await db.run(`UPDATE channel_wake_state SET last_compact_at = ? WHERE agent_id = ?`, [NOW.getTime() - H, AGENT]);
+      await runChannelWakes(group, deps);
+      expect(posted.filter((p) => p.text.includes("Automatic tidying"))).toHaveLength(0);
+    });
   });
 
   test("a busy channel is not checked: the check comes after the busy test", async () => {
