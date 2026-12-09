@@ -9,6 +9,8 @@
 import { env } from "../config/env";
 import { backgroundAgentId } from "../background/skill-check";
 import * as ChannelWake from "../db/channel-wake-state";
+import * as Sessions from "../db/sessions";
+import { isChannelSessionKey } from "../gateway/core/channel-session";
 import { m as metric } from "../metrics";
 import { channelSessionWakes } from "../soul/proactive";
 import { decide, estimateTokens, thresholds, type CompactDecision, type CompactPoint } from "./channel-compact";
@@ -99,4 +101,20 @@ export async function onBeforeWake(h: Hooked & { state: ChannelWake.ChannelWakeS
   await run("before-wake", h, async (agentId, now) => {
     await considerCompaction({ agentId, personaId: h.personaId, channelId: h.channelId, point: "before-wake", now, turnRunning: false, state: h.state });
   });
+}
+
+/**
+ * A result arrived for a session, whatever it is: the session row says whether it is a channel
+ * session, and for which persona and channel. Any other session, and a session that is gone, is
+ * left alone. Does nothing, not even a read, while the mode is `off`.
+ */
+export async function onSessionResult(h: { sessionId: string; totalInput: number }): Promise<void> {
+  if (env.channelCompact.mode() === "off" || !(h.totalInput > 0)) return;
+  try {
+    const row = await Sessions.findById(h.sessionId);
+    if (!row?.slack_channel_id || !isChannelSessionKey(row.slack_thread_ts)) return;
+    await onResultMeasured({ personaId: row.persona_id, channelId: row.slack_channel_id, teamId: row.slack_team_id, totalInput: h.totalInput });
+  } catch (e) {
+    console.warn(`[channel-compact] result for session ${h.sessionId} failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
 }

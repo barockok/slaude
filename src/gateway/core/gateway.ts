@@ -143,6 +143,7 @@ import type { GateAction, ImplicitLevel, Trust } from "../gate/types";
 import { providerSecretResolver } from "../api/tenants";
 import { parseRef } from "../../secrets";
 import { channelWorkspaceDir, proactiveWorkspaceDir } from "../../agent/workspace-claim";
+import { onRecordingDelivered, onSessionResult } from "../../proactive/channel-compact-consider";
 import { channelSessionKey, isChannelSessionKey, isRootChannelEvent, neutraliseEnvelopeTags, refusalAtRoot } from "./channel-session";
 import { routeReload } from "./reload-route";
 import { runBoxCommand } from "./box-command";
@@ -2755,6 +2756,10 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
 
   agent.on("event", (e: AgentEvent) => {
     console.log(`[agent-evt] ${e.type} session=${e.sessionId}${"tool" in e ? ` tool=${e.tool}` : ""}${"error" in e ? ` err=${redactSecrets(String(e.error))}` : ""}`);
+    // A channel session's exact size, before any early return below: a wake's route and a session
+    // with no route still have a size. A recorded input's result carries zero usage and is ignored.
+    // Never awaited, never throws (shadow release of the channel compaction).
+    if (e.type === "tokenUsage" && e.snapshot.totalInput > 0) void onSessionResult({ sessionId: e.sessionId, totalInput: e.snapshot.totalInput });
     const route = routes.get(e.sessionId);
     if (!route) return;
 
@@ -4405,6 +4410,13 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     // The dispatch tail (queue enqueue in gateway role, in-process
     // AgentManager in mono). Extracted so the active-surface lock can defer
     // and later replay it verbatim.
+    // A recording that was delivered adds its size to the channel session's estimate (shadow release
+    // of the channel compaction). Not awaited, never throws, nothing at all with the mode off.
+    const noteRecordingDelivered = (): void => {
+      if (!recordingOnly) return;
+      const live = routes.get(session.id);
+      void onRecordingDelivered({ personaId: session.persona_id, channelId, teamId, chars: envelope.length, turnRunning: (live?.personTurns ?? 0) > 0 || !!live?.wakeHold });
+    };
     const runDispatch = async () => {
       // Delivered now (a deferred message only when it is replayed). A
       // suppressed message (disengaged thread, a bystander in someone's
@@ -4439,7 +4451,9 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
           console.error("[slaude] dispatch threw:", e?.message ?? e, e?.stack);
           releaseHead();
           if (recordingOnly) metric.channelSessionRecordFailuresTotal.inc();
+          return;
         }
+        noteRecordingDelivered();
         return;
       }
 
@@ -4452,7 +4466,9 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         console.error("[slaude] sendMessage threw:", e?.message ?? e, e?.stack);
         releaseHead();
         if (recordingOnly) metric.channelSessionRecordFailuresTotal.inc();
+        return;
       }
+      noteRecordingDelivered();
     };
 
     // Active-surface lock (design §Active-surface lock, inbound gate): while an

@@ -33,6 +33,8 @@ import { setSoulData, soulData } from "../../../src/soul/extract";
 import * as OwnerGuardrails from "../../../src/gateway/core/owner-guardrails";
 import { PanelChatRefused } from "../../../src/gateway/panel/api";
 import { ensureGuardrailKeyForPg } from "../../guardrails/helpers";
+import * as ChannelWake from "../../../src/db/channel-wake-state";
+import { backgroundAgentId } from "../../../src/background/skill-check";
 
 ensureGuardrailKeyForPg();
 
@@ -77,7 +79,7 @@ function richTransport() {
 type Gw = ReturnType<typeof makeGw>;
 let current: Gw | null = null;
 
-function makeGw(o: { apps?: Array<{ apiAppId: string; personaId: string }>; gateRunner?: GateRunner; panel?: any; wakeNow?: GatewayOptions["__wakeNow"] } = {}) {
+function makeGw(o: { apps?: Array<{ apiAppId: string; personaId: string }>; gateRunner?: GateRunner; panel?: any; wakeNow?: GatewayOptions["__wakeNow"]; queueDispatch?: GatewayOptions["queueDispatch"] } = {}) {
   const cap = richTransport();
   if (o.apps) cap.t.apps = async () => o.apps!.map((a) => ({ ...a, teamId: "T", client: cap.client }));
   const agent = new AgentManager();
@@ -92,6 +94,7 @@ function makeGw(o: { apps?: Array<{ apiAppId: string; personaId: string }>; gate
     ...(o.gateRunner ? { gateRunner: o.gateRunner } : {}),
     ...(o.wakeNow ? { __wakeNow: o.wakeNow } : {}),
     ...(o.panel ? { panel: o.panel } : {}),
+    ...(o.queueDispatch ? { queueDispatch: o.queueDispatch } : {}),
     surfaceFactory: (b) => {
       bindings.push(b);
       const s = real(b);
@@ -510,6 +513,158 @@ describe("channel session routing", () => {
       expect(recordFailures()).toBe(before + 1);
       expect(g.posts).toHaveLength(0);
       expect(reactionsOn(g, r)).toHaveLength(0);
+    });
+  });
+
+  describe("channel compaction hooks (shadow release)", () => {
+    const PRO = "\n## Channel <#C4>\n### Proactive\n- Enabled: yes\n### Mandate\nWatch the release.\n";
+    const NAMES = ["SLAUDE_CHANNEL_COMPACT", "SLAUDE_CHANNEL_COMPACT_TOKENS", "SLAUDE_CHANNEL_COMPACT_HARD_TOKENS"];
+    const stateOf = async (channel = "C4") => ChannelWake.get(await backgroundAgentId("default"), channel);
+    const counted = async (result: string) => {
+      const agent = await backgroundAgentId("default");
+      const line = metrics.render().split("\n").find((l) => l.startsWith("slaude_channel_compact_total{") && l.includes(`agent="${agent}"`) && l.includes(`result="${result}"`));
+      return line ? Number(line.slice(line.lastIndexOf(" ") + 1)) : 0;
+    };
+    const usage = (id: string, totalInput: number) => ({ type: "tokenUsage", sessionId: id, snapshot: { inputTokens: totalInput, outputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, totalInput, contextWindow: 200_000, pctUsed: 0, remaining: 0 } }) as any;
+    const qdStub = (queued: string[], fail = false) => ({
+      dispatch: async (_s: SessionRow, text: string) => { if (fail) throw new Error("queue down"); queued.push(text); },
+      abort: async () => {}, reload: async () => {},
+      pubsub: { close: async () => {} },
+      turns: { close: async () => {}, turnSenders: async () => null, hasPending: () => false },
+      registry: { close: async () => {}, liveLabels: async () => [] },
+      close: async () => {},
+    }) as any;
+
+    beforeEach(async () => {
+      await db.run("DELETE FROM channel_wake_state");
+      writeSoulFixture({ ...WORLD, trusted: ["C1", "C2", "C4"] });
+      appendFileSync(paths.soul, MODE_BLOCK("C1") + PRO);
+      process.env.SLAUDE_CHANNEL_COMPACT = "shadow";
+      process.env.SLAUDE_CHANNEL_COMPACT_TOKENS = "1000";
+      process.env.SLAUDE_CHANNEL_COMPACT_HARD_TOKENS = "5000";
+    });
+    afterEach(() => {
+      for (const n of NAMES) delete process.env[n];
+    });
+
+    it("a recording in a proactive channel adds the envelope's size to the estimate", async () => {
+      const g = makeGw();
+      await g.emit("message", rootArgs(g, "just chatting", { channel: "C4" }));
+      await tick();
+      expect(g.suppressed).toHaveLength(1);
+      expect((await stateOf())?.ctxRecordedChars).toBe(g.sends[0]!.text.length);
+      expect(await counted("under")).toBeGreaterThan(0);
+    });
+
+    it("gateway role: the same through the queue, and a dispatch that throws adds nothing", async () => {
+      const queued: string[] = [];
+      const g = makeGw({ queueDispatch: qdStub(queued) });
+      await g.emit("message", rootArgs(g, "queued chatter", { channel: "C4" }));
+      await tick();
+      expect(queued).toHaveLength(1);
+      expect((await stateOf())?.ctxRecordedChars).toBe(queued[0]!.length);
+
+      await db.run("DELETE FROM channel_wake_state");
+      const failing = makeGw({ queueDispatch: qdStub([], true) });
+      const err = spyOn(console, "error").mockImplementation(() => {});
+      await failing.emit("message", rootArgs(failing, "lost chatter", { channel: "C4" }));
+      await tick();
+      err.mockRestore();
+      expect(await stateOf()).toBeNull();
+    });
+
+    it("mono: a sendMessage that throws adds nothing", async () => {
+      const g = makeGw();
+      g.agent.sendMessage = async () => { throw new Error("no process"); };
+      const err = spyOn(console, "error").mockImplementation(() => {});
+      await g.emit("message", rootArgs(g, "lost chatter", { channel: "C4" }));
+      await tick();
+      err.mockRestore();
+      expect(await stateOf()).toBeNull();
+    });
+
+    it("a mention is a turn, not a recording: nothing is added", async () => {
+      const g = makeGw();
+      await g.emit("message", rootArgs(g, `<@${BOT}> hello`, { channel: "C4" }));
+      await tick();
+      expect(await stateOf()).toBeNull();
+    });
+
+    it("a channel session without proactive, and a classic channel, are not watched", async () => {
+      const g = makeGw();
+      await g.emit("message", rootArgs(g, "chatter in C1"));
+      await g.emit("message", rootArgs(g, "chatter in C2", { channel: "C2" }));
+      await tick();
+      expect(await stateOf("C1")).toBeNull();
+      expect(await stateOf("C2")).toBeNull();
+    });
+
+    it("mode off: nothing is written for a recording or a result", async () => {
+      process.env.SLAUDE_CHANNEL_COMPACT = "off";
+      const g = makeGw();
+      await g.emit("message", rootArgs(g, "chatter", { channel: "C4" }));
+      g.agent.emit("event", usage(g.sends[0]!.id, 9000));
+      await tick();
+      expect(await stateOf()).toBeNull();
+    });
+
+    it("a result sets the exact size, resets the recorded characters and counts the soft threshold", async () => {
+      const g = makeGw();
+      await g.emit("message", rootArgs(g, "chatter", { channel: "C4" }));
+      await tick();
+      const soft = await counted("shadow-soft");
+      g.agent.emit("event", usage(g.sends[0]!.id, 2000));
+      await tick();
+      expect(await stateOf()).toMatchObject({ ctxTokensExact: 2000, ctxRecordedChars: 0 });
+      expect(await counted("shadow-soft")).toBe(soft + 1);
+    });
+
+    it("a result of zero usage (a recorded input) is ignored", async () => {
+      const g = makeGw();
+      await g.emit("message", rootArgs(g, "chatter", { channel: "C4" }));
+      await tick();
+      const chars = (await stateOf())!.ctxRecordedChars;
+      g.agent.emit("event", usage(g.sends[0]!.id, 0));
+      await tick();
+      expect(await stateOf()).toMatchObject({ ctxTokensExact: null, ctxRecordedChars: chars });
+    });
+
+    it("a thread session and an unknown session are left alone", async () => {
+      const g = makeGw();
+      await g.emit("message", rootArgs(g, `<@${BOT}> in a thread`, { channel: "C4", thread_ts: "1000.1" }));
+      await tick();
+      g.agent.emit("event", usage(g.sends[0]!.id, 9000));
+      g.agent.emit("event", usage("no-such-session", 9000));
+      await tick();
+      expect(await stateOf()).toBeNull();
+    });
+
+    it("a lookup that fails is logged and goes nowhere", async () => {
+      const g = makeGw();
+      const warn = spyOn(console, "warn").mockImplementation(() => {});
+      const find = spyOn(Sessions, "findById").mockRejectedValue(new Error("db down"));
+      try {
+        g.agent.emit("event", usage("any", 9000));
+        await tick();
+        expect(warn.mock.calls.some((c) => String(c[0]).includes("db down"))).toBe(true);
+      } finally {
+        find.mockRestore();
+        warn.mockRestore();
+      }
+    });
+
+    it("a wake's result is measured although its route is held, and the hold still ends on done", async () => {
+      const g = makeGw();
+      const WAKE4 = { teamId: "T", managerId: WORLD.manager, channelId: "C4", threadTs: "channel:C4", personaId: "default", agentId: "U0AGENT", appId: undefined };
+      await g.h.__wake!.dispatch(WAKE4, "<wake/>", { runId: "run-w4", agentId: "U0AGENT" }, { maxBudgetUsd: 1, maxTurns: 40, maxMinutes: 15 });
+      const s = (await Sessions.findByThread({ team_id: "T", channel_id: "C4", thread_ts: "channel:C4", persona_id: "default" }))!;
+      g.agent.emit("event", { type: "turnStart", sessionId: s.id } as any);
+      g.agent.emit("event", usage(s.id, 7000));
+      await tick();
+      expect(await stateOf()).toMatchObject({ ctxTokensExact: 7000 });
+      g.agent.emit("event", { type: "done", sessionId: s.id } as any);
+      await tick();
+      expect(await g.h.__wake!.busy!(WAKE4 as any)).toBe(false);
     });
   });
 
