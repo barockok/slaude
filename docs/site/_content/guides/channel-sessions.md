@@ -142,6 +142,7 @@ What triggers it:
 - The gateway keeps an estimate of the session's size in tokens. It adds the text of every message it records, and replaces the estimate with the exact size after each turn.
 - Past the soft threshold (`SLAUDE_CHANNEL_COMPACT_TOKENS`, 60000 by default) it compacts just after a turn ends, while the prompt cache is warm.
 - Past the hard threshold (twice that, or `SLAUDE_CHANNEL_COMPACT_HARD_TOKENS`) it compacts at any time. A wake that finds the session over it waits, and runs on a later tick.
+- A session that has a transcript but was never measured (one that existed before the upgrade and has had no turn since) is compacted before its next wake. The wake waits and runs on a later tick. A new session with no transcript yet is left alone. This happens once: the compaction measures the session.
 - It never starts while a turn or a wake is running, within `SLAUDE_CHANNEL_COMPACT_MIN_GAP_MINUTES` of the last compaction, or while the day's proactive budget is spent.
 - A channel can set its own soft threshold with `compactAt` in agent.yaml. `0` switches it off for that channel.
 
@@ -157,6 +158,10 @@ Where its cost shows:
 - `/heartbeat status` lists each channel's estimated size, its number of compactions, their total cost and the time of the last one. It also has a 7 day line with the count, the median and the highest cost.
 - The background ledger has one `channel-compact` run per compaction. It counts in the proactive budget pool, like a wake.
 - Metrics: `slaude_channel_compact_cost_usd`, `slaude_channel_compact_tokens` (before and after) and `slaude_channel_compact_total`.
+
+A compaction that finishes ok also clears a streak of "ran out of budget" wake failures in that channel, since the session they blamed is now small. A streak of other failures is left alone, and the manager is not told about a budget streak that a later compaction has already resolved. With automatic compaction on, a budget notice says the session is compacted automatically and points to `/heartbeat status`, not to `/new`. With it off, the notice still suggests `/new`.
+
+`/heartbeat status` shows "running" for a channel while its wake is running, and "compaction running" while a compaction is.
 
 If a compaction fails twice in a row, that channel is paused for a day and the manager gets one private message. `/new` in the channel starts the session over.
 
