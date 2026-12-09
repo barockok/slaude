@@ -160,6 +160,16 @@ Where its cost shows:
 
 If a compaction fails twice in a row, that channel is paused for a day and the manager gets one private message. `/new` in the channel starts the session over.
 
+### A stable prefix, and the cache
+
+The provider's prompt cache matches a prefix: the tool list, then the system prompt, then the messages. A channel session starts a new process for every wake and again when the kind of turn changes, so each boot sends the whole transcript again, and it is read from the cache only if everything before the messages is byte-identical to the last boot.
+
+Measured against the real CLI: the tool list is already the same for a wake and a normal turn (a wake's tool limits are enforced when a tool is called, not by what the model is sent). What differed was the boot-time memory block in the system prompt, which holds the session's own recent turns and grows at every boot. With `SLAUDE_CHANNEL_STABLE_PREFIX=on` that block is left out of the system prompt once the session resumes, since the transcript already holds those turns. Then a wake after a turn, a turn after a wake and a turn after a turn all send the same tools and system prompt, and only the new messages are fresh input. The CLI's own billing header changes per request, and the provider ignores it for the cache.
+
+- Metric: `slaude_channel_session_input_tokens_total{agent,call,kind}`, with `call` one of `wake`, `turn` or `compact` and `kind` one of `fresh`, `cache_read` or `cache_write`. The share `cache_read / (fresh + cache_read + cache_write)` is the cache-read share. A wake and a compaction count their whole run; a turn counts the usage the result summed over the turn's model calls.
+- `/heartbeat status` shows, with the setting on, each channel's cache share over the last day for its wakes and compactions (from the ledger; a person's turns are not in the ledger).
+- A compaction still rewrites the prefix on purpose, so the call after it writes a new cache.
+
 ## 9. Sensitive work belongs in a thread
 
 Every root turn and wake runs as the agent, so no person's credentials are involved. But the agent's own tool results stay in the shared session, and a later speaker in the channel could ask about them. Do sensitive work in a `/1on1` thread, where the session belongs to one person.
