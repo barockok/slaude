@@ -595,4 +595,21 @@ describe("turnModelTokens", () => {
   it("is empty for a turn with no tokens", () => {
     expect(turnModelTokens(undefined, undefined, undefined)).toEqual({});
   });
+  describe("a /compact result: zero usage, modelUsage grew", () => {
+    it("is the per-model growth since the previous result", () => {
+      expect(turnModelTokens({ ...mu("a", 1500, 300), ...mu("b", 10, 1) }, mu("a", 1000, 100), usage(0, 0))).toEqual({
+        a: { input: 500, output: 200, cache_read: 0, cache_write: 0 },
+        b: { input: 10, output: 1, cache_read: 0, cache_write: 0 },
+      });
+    });
+    it("is the whole modelUsage when there is no previous result", () => {
+      expect(turnModelTokens(mu("a", 900, 80), undefined, usage(0, 0))).toEqual({ a: { input: 900, output: 80, cache_read: 0, cache_write: 0 } });
+    });
+    it("a recorded input (zero usage, nothing grew) is still empty", () => {
+      expect(turnModelTokens(mu("a", 1000, 100), mu("a", 1000, 100), usage(0, 0))).toEqual({});
+    });
+    it("a shrunk total (a new process) is empty, never negative", () => {
+      expect(turnModelTokens(mu("a", 10, 1), mu("a", 1000, 100), usage(0, 0))).toEqual({});
+    });
+  });
 });

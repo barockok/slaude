@@ -52,10 +52,10 @@ export const SKILL_CHECK = "skill-check" as const;
  * turn (src/proactive/dispatch.ts). startSkillCheck and finishSkillCheck take
  * the pass (default skill-check).
  */
-export type TurnPass = typeof SKILL_CHECK | "commitment" | "heartbeat-turn" | "heartbeat-wake";
+export type TurnPass = typeof SKILL_CHECK | "commitment" | "heartbeat-turn" | "heartbeat-wake" | "channel-compact";
 
 /** The turn passes a dispatched background turn (`bgRun`) can carry. */
-export const CARRIED_TURN_PASSES: readonly TurnPass[] = ["commitment", "heartbeat-turn", "heartbeat-wake"];
+export const CARRIED_TURN_PASSES: readonly TurnPass[] = ["commitment", "heartbeat-turn", "heartbeat-wake", "channel-compact"];
 
 /** What the manager calls around the post-turn skill check. */
 export interface SkillCheckBudget {
@@ -343,6 +343,20 @@ export function turnModelTokens(
       }
       if (consistent && same(sum(delta), turn)) return nonZero(delta);
     }
+  }
+  // A `/compact` result has zero `usage`; what it cost is only in `modelUsage`, which grew since
+  // the previous result. A recorded (suppressed) input has zero usage too, but nothing grew.
+  if (isZero(turn) && cur && curKeys.length > 0) {
+    const grown: ModelTokens = {};
+    let consistent = true;
+    for (const m of curKeys) {
+      const now = tokensFromModelUsage(cur[m]!);
+      const before = prev?.[m] ? tokensFromModelUsage(prev[m]!) : ZERO_TOKENS;
+      const d = { input: now.input - before.input, output: now.output - before.output, cache_read: now.cache_read - before.cache_read, cache_write: now.cache_write - before.cache_write };
+      if (!nonNegative(d)) consistent = false;
+      grown[m] = d;
+    }
+    return consistent ? nonZero(grown) : {};
   }
   if (isZero(turn)) return {};
   const model = curKeys.length === 1 ? curKeys[0]! : "";

@@ -10,7 +10,8 @@ export type PassName =
   | "commitment"
   | "heartbeat"
   | "heartbeat-turn"
-  | "heartbeat-wake";
+  | "heartbeat-wake"
+  | "channel-compact";
 
 /** Estimate used when a pass has no ok run yet (USD). */
 export const PASS_FLOOR: Record<PassName, number> = {
@@ -24,6 +25,7 @@ export const PASS_FLOOR: Record<PassName, number> = {
   heartbeat: 0.03,
   "heartbeat-turn": 0.03,
   "heartbeat-wake": 0.1,
+  "channel-compact": 0.1,
 };
 
 /** Turn cap per pass. skill-check reuses an existing turn and digest uses no model. */
@@ -47,7 +49,7 @@ export interface BudgetConfig {
 }
 
 /** The passes of the proactive pool: an agent noticing and doing, as opposed to learning. */
-export const PROACTIVE_PASSES: readonly PassName[] = ["heartbeat", "heartbeat-turn", "heartbeat-wake", "commitment"];
+export const PROACTIVE_PASSES: readonly PassName[] = ["heartbeat", "heartbeat-turn", "heartbeat-wake", "channel-compact", "commitment"];
 
 const isProactive = (pass: PassName): boolean => PROACTIVE_PASSES.includes(pass);
 const isSplit = (cfg: BudgetConfig): boolean => cfg.proactiveLimitUsd !== undefined && cfg.proactiveLimitUsd !== null;
@@ -85,7 +87,7 @@ const BEHIND_NIGHTLY: ReadonlySet<PassName> = new Set(["quiet-moment", "skill-re
 async function estimateFor(agentId: string, pass: PassName): Promise<number> {
   // A wake is capped per run, so its floor is enough to start: one costly wake
   // must not stop the next cheap one.
-  if (pass === "heartbeat-wake") return PASS_FLOOR[pass];
+  if (pass === "heartbeat-wake" || pass === "channel-compact") return PASS_FLOOR[pass];
   // Never below the floor: a near-zero last run must not unthrottle a pass.
   return Math.max((await Runs.lastOkCost(agentId, pass)) ?? 0, PASS_FLOOR[pass]);
 }

@@ -161,4 +161,14 @@ describe("budget pools", () => {
     const gate = await canStart(SPLIT, "a1", "heartbeat-wake", NOW);
     expect(gate).toEqual({ ok: true, estimate: PASS_FLOOR["heartbeat-wake"] });
   });
+
+  test("a compaction counts in the proactive pool and starts at its floor", async () => {
+    await ledger("channel-compact", 1.98, "ok");
+    expect(await spendLeft(SPLIT, "a1", "heartbeat-wake", NOW)).toBeCloseTo(0.02, 9);
+    // The learning pool is untouched.
+    expect((await canStart(SPLIT, "a1", "nightly-review", NOW)).ok).toBe(true);
+    await db.run("DELETE FROM background_runs");
+    await ledger("channel-compact", 1.5, "ok");
+    expect(await canStart(SPLIT, "a1", "channel-compact", NOW)).toEqual({ ok: true, estimate: PASS_FLOOR["channel-compact"] });
+  });
 });
