@@ -41,6 +41,7 @@ import {
   unpricedModels,
 } from "./prices";
 import type { ResultUsage } from "../agent/token-budget";
+import { settleCompactRun } from "../proactive/compact-settle";
 import { settleWakeRun, type WakeStats } from "../proactive/wake-settle";
 
 export const SKILL_CHECK = "skill-check" as const;
@@ -262,6 +263,11 @@ export async function finishSkillCheck(
   if (pass === "heartbeat-wake") {
     await settleWakeRun({ agentId: a.agentId, runId: a.runId, scope: run.scope, outcome, costUsd: total, ...(a.stats ? { stats: a.stats } : {}), now: (deps.now ?? (() => new Date()))().getTime() }).catch((e) =>
       console.error(`[background] agent=${a.agentId} pass=${pass}: could not settle the wake: ${e instanceof Error ? e.message : String(e)}`),
+    );
+  }
+  if (pass === "channel-compact") {
+    await settleCompactRun({ agentId: a.agentId, runId: a.runId, outcome, costUsd: total, startedAt: run.startedAt, now: (deps.now ?? (() => new Date()))().getTime() }).catch((e) =>
+      console.error(`[background] agent=${a.agentId} pass=${pass}: could not settle the compaction: ${e instanceof Error ? e.message : String(e)}`),
     );
   }
   return { ok: true, costUsd: total };

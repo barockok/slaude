@@ -12,6 +12,7 @@
  */
 import * as Runs from "../db/background-runs";
 import { m as metric } from "../metrics";
+import { settleCompactRun } from "../proactive/compact-settle";
 import { settleWakeRun } from "../proactive/wake-settle";
 import { SKILL_CHECK, SKILL_CHECK_STALE_MS } from "./skill-check";
 
@@ -34,6 +35,12 @@ export async function sweepStaleRuns(now: Date = new Date()): Promise<number> {
     if (r.pass === "heartbeat-wake" && r.scope.startsWith("channel:")) {
       await settleWakeRun({ agentId: r.agentId, runId: r.id, scope: r.scope, outcome: "error", costUsd: r.costUsd, now: t }).catch((e) =>
         console.error(`[background] agent=${r.agentId} pass=${r.pass}: could not settle the lost wake: ${e instanceof Error ? e.message : String(e)}`),
+      );
+    }
+    // A compaction that lost its finish: the channel is freed and counts a failure.
+    if (r.pass === "channel-compact") {
+      await settleCompactRun({ agentId: r.agentId, runId: r.id, outcome: "error", costUsd: r.costUsd, startedAt: r.startedAt, now: t }).catch((e) =>
+        console.error(`[background] agent=${r.agentId} pass=${r.pass}: could not settle the lost compaction: ${e instanceof Error ? e.message : String(e)}`),
       );
     }
     ended.set(r.pass, (ended.get(r.pass) ?? 0) + 1);
