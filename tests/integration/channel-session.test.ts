@@ -421,14 +421,13 @@ describe.skipIf(!armed)("channel session against the real CLI", () => {
     return out;
   }
 
-  test("8: setting off: the tool list is the same across boots, the system prompt is not (the memory block)", async () => {
+  test("8: setting off: the tool list is the same across boots, whatever the boot kind", async () => {
     const boots = await fourBoots("C6");
     // The disallowed MCP tools of a wake and of a normal boot differ, yet the CLI sends every MCP tool listed.
     for (const b of boots.slice(1)) expect(prefixDiff(boots[0]!.first, b.first).filter((l) => l.startsWith("tools"))).toEqual([]);
-    // The recent-turns block of the resumed boots grows by a turn each, and the first boot has none.
-    const diffs = boots.slice(1).map((b) => prefixDiff(boots[0]!.first, b.first));
-    for (const d of diffs) expect(d.join("\n")).toContain("system block 2 differs");
-    expect(prefixDiff(boots[1]!.first, boots[2]!.first).join("\n")).toContain("system block 2 differs");
+    // Not asserted: with the setting off the system prompt differs between boots whenever the memory block has
+    // content (the session's recent turns). Whether it has any by the next boot depends on when the turn was
+    // recorded, so the difference is covered with a fake provider in tests/agent/channel-stable-prefix.test.ts.
   }, 240_000);
 
   test("9: setting on: tools and system are byte-identical across four boots, the transcript prefix is shared, the cache marks sit alike", async () => {
