@@ -194,9 +194,9 @@ describe.skipIf(!armed)("channel session against the real CLI", () => {
     const { paths, ensureHome } = await import("../../src/config/home");
     ensureHome();
     manager = WORLD.manager;
-    writeSoulFixture({ ...WORLD, trusted: ["C1", "C2", "C3", "C4"] });
+    writeSoulFixture({ ...WORLD, trusted: ["C1", "C2", "C3", "C4", "C5"] });
     const modeBlock = (ch: string) => `\n## Channel <#${ch}>\n### Session\n- Mode: channel\n`;
-    appendFileSync(paths.soul, ["C1", "C2", "C3"].map(modeBlock).join(""));
+    appendFileSync(paths.soul, ["C1", "C2", "C3", "C5"].map(modeBlock).join(""));
 
     const posts: any[] = [];
     const handlers = new Map<string, (a: any) => Promise<void>>();
@@ -326,6 +326,45 @@ describe.skipIf(!armed)("channel session against the real CLI", () => {
     expect(await Sessions.findByThread(key("C4", unmentioned))).toBeNull();
     expect((await calls()).length).toBe(count);
   }, 120_000);
+
+  test("7: a compaction run: a recorded backlog, one /compact input, a ledger row with a cost, the next turn resumes", async () => {
+    const { startChannelCompaction } = await import("../../src/proactive/channel-compact-run");
+    const ChannelWake = await import("../../src/db/channel-wake-state");
+    await db.run("DELETE FROM channel_wake_state");
+    // Mode on for this test: the `compacted` event's size is then recorded as the new measure.
+    process.env.SLAUDE_CHANNEL_COMPACT = "on";
+    const first = await mention("C5", "COMPACT-MENTION-ONE start", "REPLY-C5-ONE");
+    await say("C5", "COMPACT-RECORD-A the queue is backed up");
+    await until(() => transcriptHas("COMPACT-RECORD-A"), 45_000);
+    await say("C5", "COMPACT-RECORD-B I drained it");
+    await until(() => transcriptHas("COMPACT-RECORD-B"), 45_000);
+    const postsBefore = g.posts.length;
+
+    // The compaction's own model request (the summary) is answered by the mock like any other.
+    await plan({ steps: [], usage: CHEAP });
+    const mark = (await calls()).length;
+    expect(await startChannelCompaction({ personaId: "default", channelId: "C5", teamId: "T", now: Date.now() }, { transport: g.h.__compact })).toBe("started");
+    const { backgroundAgentId } = await import("../../src/background/skill-check");
+    const agentId = await backgroundAgentId("default");
+    const compactRuns = async () => (await Runs.listBetween(agentId, "2000-01-01", "2100-01-01")).filter((r) => r.pass === "channel-compact");
+    await until(async () => !!(await compactRuns())[0]?.outcome, 90_000);
+    const run = (await compactRuns())[0]!;
+    expect(run).toMatchObject({ pass: "channel-compact", scope: "channel-compact:C5", outcome: "ok" });
+    // The usage is in modelUsage, not in the result's own usage: the row must still have a cost.
+    expect(run.costUsd).toBeGreaterThan(0);
+    // The request carried the instructions, and nothing was said in the channel.
+    const sent = (await calls()).slice(mark);
+    expect(sent.some((c) => c.text.includes("open questions"))).toBe(true);
+    expect(g.posts.length).toBe(postsBefore);
+    await until(async () => (await ChannelWake.get(agentId, "C5"))?.compactions === 1, 15_000);
+    expect(await ChannelWake.get(agentId, "C5")).toMatchObject({ compactRunId: null, compactFailures: 0 });
+    expect((await ChannelWake.get(agentId, "C5"))!.compactCostUsd).toBeGreaterThan(0);
+
+    // The next turn resumes the same session.
+    const again = await mention("C5", "COMPACT-MENTION-TWO again", "REPLY-C5-TWO");
+    expect(again.id).toBe(first.id);
+    delete process.env.SLAUDE_CHANNEL_COMPACT;
+  }, 240_000);
 
   describe("the CLI itself", () => {
     let query: typeof import("@anthropic-ai/claude-agent-sdk").query;
