@@ -13,6 +13,7 @@ import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSyn
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { realEnabled, until } from "./harness";
+import { cacheMarks, prefixDiff, sharedMessagePrefix, type RawBody } from "../helpers/prefix-diff";
 
 const armed = realEnabled && !!Bun.which("node");
 const REPO = resolve(import.meta.dir, "../..");
@@ -39,7 +40,8 @@ const FINISH_ARGS = { journal: "nothing to do yet" };
  */
 const MOCK_SCRIPT = `
 import { LLMock } from "@copilotkit/aimock";
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
+let raws = [];
 let plan = { steps: [], usage: { input_tokens: 100, output_tokens: 150 } };
 let next = 0;
 let calls = [];
@@ -64,7 +66,30 @@ mock.on({ predicate: () => true }, (req) => {
   return { content: "done", usage };
 });
 const url = await mock.start();
+// The CLI talks to this proxy, which keeps every raw /v1/messages body (the
+// mock's own view is normalised, and drops cache_control, system blocks and
+// tool schemas) and forwards it to the mock unchanged.
+const upstream = new URL(url);
+const proxy = createServer((req, res) => {
+  const chunks = [];
+  req.on("data", (c) => chunks.push(c));
+  req.on("end", () => {
+    const body = Buffer.concat(chunks);
+    if (req.method === "POST" && req.url.startsWith("/v1/messages")) {
+      try { raws.push({ url: req.url, body: JSON.parse(body.toString("utf8")) }); } catch {}
+    }
+    const up = httpRequest({ host: upstream.hostname, port: upstream.port, path: req.url, method: req.method, headers: req.headers }, (r) => {
+      res.writeHead(r.statusCode ?? 502, r.headers);
+      r.pipe(res);
+    });
+    up.on("error", () => { res.statusCode = 502; res.end(); });
+    up.end(body);
+  });
+});
+await new Promise((r) => proxy.listen(0, "127.0.0.1", r));
+const proxyUrl = "http://127.0.0.1:" + proxy.address().port;
 const control = createServer((req, res) => {
+  if (req.url === "/raw") { res.end(JSON.stringify(raws)); return; }
   let body = "";
   req.on("data", (d) => (body += d));
   req.on("end", () => {
@@ -75,11 +100,12 @@ const control = createServer((req, res) => {
     res.end(JSON.stringify(calls));
   });
 });
-control.listen(0, "127.0.0.1", () => console.log("READY " + url + " " + control.address().port));
+control.listen(0, "127.0.0.1", () => console.log("READY " + proxyUrl + " " + control.address().port));
 setInterval(() => {}, 60000);
 `;
 
 interface Step { tool: string; args?: object }
+interface RawRequest { url: string; body: RawBody }
 interface Call { model: string; tools: string[]; text: string; toolResult: string | null }
 
 describe.skipIf(!armed)("channel session against the real CLI", () => {
@@ -97,6 +123,7 @@ describe.skipIf(!armed)("channel session against the real CLI", () => {
   const plan = (p: { steps: Step[]; usage: object }) => fetch(controlUrl, { method: "POST", body: JSON.stringify(p) });
   const reply = (text: string): Step => ({ tool: REPLY_TOOL, args: { text } });
   const calls = async (): Promise<Call[]> => (await (await fetch(controlUrl)).json()) as Call[];
+  const raw = async (): Promise<RawRequest[]> => (await (await fetch(`${controlUrl}/raw`)).json()) as RawRequest[];
   const nextTs = () => `${++tsCounter}.1`;
   const key = (channel: string, thread_ts = `channel:${channel}`) => ({ team_id: "T", channel_id: channel, thread_ts, persona_id: "default" });
 
@@ -194,9 +221,9 @@ describe.skipIf(!armed)("channel session against the real CLI", () => {
     const { paths, ensureHome } = await import("../../src/config/home");
     ensureHome();
     manager = WORLD.manager;
-    writeSoulFixture({ ...WORLD, trusted: ["C1", "C2", "C3", "C4", "C5"] });
+    writeSoulFixture({ ...WORLD, trusted: ["C1", "C2", "C3", "C4", "C5", "C6", "C7"] });
     const modeBlock = (ch: string) => `\n## Channel <#${ch}>\n### Session\n- Mode: channel\n`;
-    appendFileSync(paths.soul, ["C1", "C2", "C3", "C5"].map(modeBlock).join(""));
+    appendFileSync(paths.soul, ["C1", "C2", "C3", "C5", "C6", "C7"].map(modeBlock).join(""));
 
     const posts: any[] = [];
     const handlers = new Map<string, (a: any) => Promise<void>>();
@@ -364,6 +391,67 @@ describe.skipIf(!armed)("channel session against the real CLI", () => {
     const again = await mention("C5", "COMPACT-MENTION-TWO again", "REPLY-C5-TWO");
     expect(again.id).toBe(first.id);
     delete process.env.SLAUDE_CHANNEL_COMPACT;
+  }, 240_000);
+
+  /**
+   * One channel session through four boots, a mention (normal boot), a wake, a
+   * mention and a wake, and the raw first request each boot sent. The memory
+   * provider is the process's (sqlite here), whose recent-turns block grows by
+   * a turn at every boot, as the brain provider's does.
+   */
+  async function fourBoots(channel: string): Promise<{ name: string; first: RawRequest["body"]; last: RawRequest["body"] }[]> {
+    const CAPS = { maxBudgetUsd: LOW_CAP, maxTurns: 20, maxMinutes: 5 };
+    const out: { name: string; first: RawRequest["body"]; last: RawRequest["body"] }[] = [];
+    const grab = async (name: string, from: number) => {
+      const sent = (await raw()).slice(from).filter((r) => (r.body.tools ?? []).length > 0);
+      out.push({ name, first: sent[0]!.body, last: sent.at(-1)!.body });
+    };
+    let mark = (await raw()).length;
+    await mention(channel, "STABLE-ONE start", "REPLY-S1");
+    await grab("normal 1", mark);
+    mark = (await raw()).length;
+    expect(await wake(channel, "STABLE-WAKE-ONE look", CAPS, CHEAP, [{ tool: FINISH_TOOL, args: FINISH_ARGS }])).toBe("ok");
+    await grab("wake 1", mark);
+    mark = (await raw()).length;
+    await mention(channel, "STABLE-TWO again", "REPLY-S2");
+    await grab("normal 2", mark);
+    mark = (await raw()).length;
+    expect(await wake(channel, "STABLE-WAKE-TWO look", CAPS, CHEAP, [{ tool: FINISH_TOOL, args: FINISH_ARGS }])).toBe("ok");
+    await grab("wake 2", mark);
+    return out;
+  }
+
+  test("8: setting off: the tool list is the same across boots, whatever the boot kind", async () => {
+    const boots = await fourBoots("C6");
+    // The disallowed MCP tools of a wake and of a normal boot differ, yet the CLI sends every MCP tool listed.
+    for (const b of boots.slice(1)) expect(prefixDiff(boots[0]!.first, b.first).filter((l) => l.startsWith("tools"))).toEqual([]);
+    // Not asserted: with the setting off the system prompt differs between boots whenever the memory block has
+    // content (the session's recent turns). Whether it has any by the next boot depends on when the turn was
+    // recorded, so the difference is covered with a fake provider in tests/agent/channel-stable-prefix.test.ts.
+  }, 240_000);
+
+  test("9: setting on: tools and system are byte-identical across four boots, the transcript prefix is shared, the cache marks sit alike", async () => {
+    process.env.SLAUDE_CHANNEL_STABLE_PREFIX = "on";
+    try {
+      const boots = await fourBoots("C7");
+      for (const b of boots.slice(1)) expect(prefixDiff(boots[0]!.first, b.first), `${boots[0]!.name} vs ${b.name}`).toEqual([]);
+      // The billing header's own fields, apart from its per-request hash, are the same too.
+      const billing = (x: RawBody) => (x.system as Array<{ text: string }>)[0]!.text.replace(/cch=[0-9a-f]+/, "");
+      for (const b of boots.slice(1)) expect(billing(b.first)).toBe(billing(boots[0]!.first));
+      // The recorded transcript is a prefix of the next boot's first request: a resume rewrites nothing.
+      for (let i = 1; i < boots.length; i++) {
+        const prev = boots[i - 1]!.last;
+        expect(sharedMessagePrefix(prev, boots[i]!.first), `${boots[i - 1]!.name} to ${boots[i]!.name}`).toBe(prev.messages.length);
+      }
+      // Cache breakpoints: the same system blocks, and one on the last message of every request.
+      const systemMarks = (x: RawBody) => cacheMarks(x).filter((m) => m.startsWith("system"));
+      for (const b of boots) {
+        expect(systemMarks(b.first)).toEqual(systemMarks(boots[0]!.first));
+        expect(cacheMarks(b.first).filter((m) => m.startsWith("messages.")).map((m) => Number(m.split(".")[1]))).toEqual([b.first.messages.length - 1]);
+      }
+    } finally {
+      delete process.env.SLAUDE_CHANNEL_STABLE_PREFIX;
+    }
   }, 240_000);
 
   describe("the CLI itself", () => {

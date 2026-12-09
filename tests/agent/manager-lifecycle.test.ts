@@ -369,6 +369,8 @@ describe("AgentManager lifecycle", () => {
     const usage = events.find((e) => e.type === "tokenUsage");
     expect(usage.snapshot.totalInput).toBe(50_005);
     expect(usage.snapshot.pctUsed).toBeCloseTo(0.25);
+    // The event also carries the turn's summed usage (the result's own), which the cache metric counts.
+    expect(usage.turnInput).toEqual({ fresh: 15, cacheRead: 90_000, cacheWrite: 0 });
 
     // The reply tool's text is the turn's answer in the conversation record.
     await until(() => synced.length === 1, 3000, "memory sync");

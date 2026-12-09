@@ -666,6 +666,64 @@ describe("channel session routing", () => {
       await tick();
       expect(await g.h.__wake!.busy!(WAKE4 as any)).toBe(false);
     });
+
+    describe("input tokens by kind (spec 2026-12-09 section 6a)", () => {
+      const input = async (call: string, kind: string) => {
+        const agent = await backgroundAgentId("default");
+        const line = metrics.render().split("\n").find((l) => l.startsWith("slaude_channel_session_input_tokens_total{") && l.includes(`agent="${agent}"`) && l.includes(`call="${call}"`) && l.includes(`kind="${kind}"`));
+        return line ? Number(line.slice(line.lastIndexOf(" ") + 1)) : 0;
+      };
+      const withTurn = (id: string, turnInput?: { fresh: number; cacheRead: number; cacheWrite: number }) => ({ ...usage(id, 900), snapshot: { ...usage(id, 900).snapshot, inputTokens: 5, cacheReadInputTokens: 800, cacheCreationInputTokens: 95 }, ...(turnInput ? { turnInput } : {}) });
+
+      it("a normal turn of a channel session counts the turn's summed usage by kind, with the mode off too", async () => {
+        process.env.SLAUDE_CHANNEL_COMPACT = "off";
+        const g = makeGw();
+        await g.emit("message", rootArgs(g, `<@${BOT}> hello`, { channel: "C4" }));
+        await tick();
+        const [f, r, w] = [await input("turn", "fresh"), await input("turn", "cache_read"), await input("turn", "cache_write")];
+        g.agent.emit("event", withTurn(g.sends[0]!.id, { fresh: 12, cacheRead: 3000, cacheWrite: 40 }));
+        await tick();
+        expect([await input("turn", "fresh"), await input("turn", "cache_read"), await input("turn", "cache_write")]).toEqual([f + 12, r + 3000, w + 40]);
+      });
+
+      it("an older node sends no sum: the snapshot's last call is counted", async () => {
+        const g = makeGw();
+        await g.emit("message", rootArgs(g, `<@${BOT}> hello`, { channel: "C4" }));
+        await tick();
+        const r = await input("turn", "cache_read");
+        g.agent.emit("event", withTurn(g.sends[0]!.id));
+        await tick();
+        expect(await input("turn", "cache_read")).toBe(r + 800);
+      });
+
+      it("a recorded input (zero usage), a thread session and an unknown session count nothing", async () => {
+        const g = makeGw();
+        await g.emit("message", rootArgs(g, "chatter", { channel: "C4" }));
+        const thread = rootArgs(g, `<@${BOT}> in a thread`, { channel: "C4", thread_ts: "1000.1" });
+        await tick();
+        const before = [await input("turn", "fresh"), await input("turn", "cache_read")];
+        g.agent.emit("event", withTurn(g.sends[0]!.id, { fresh: 0, cacheRead: 0, cacheWrite: 0 }));
+        await g.emit("message", thread);
+        g.agent.emit("event", withTurn(g.sends.at(-1)!.id, { fresh: 1, cacheRead: 2, cacheWrite: 3 }));
+        g.agent.emit("event", withTurn("no-such-session", { fresh: 1, cacheRead: 2, cacheWrite: 3 }));
+        await tick();
+        expect([await input("turn", "fresh"), await input("turn", "cache_read")]).toEqual(before);
+      });
+
+      it("a wake's turn is not counted as a turn: its run is counted when the ledger run ends", async () => {
+        const g = makeGw();
+        const WAKE5 = { teamId: "T", managerId: WORLD.manager, channelId: "C4", threadTs: "channel:C4", personaId: "default", agentId: "U0AGENT", appId: undefined };
+        await g.h.__wake!.dispatch(WAKE5, "<wake/>", { runId: "run-w5", agentId: "U0AGENT" }, { maxBudgetUsd: 1, maxTurns: 40, maxMinutes: 15 });
+        const s = (await Sessions.findByThread({ team_id: "T", channel_id: "C4", thread_ts: "channel:C4", persona_id: "default" }))!;
+        g.agent.emit("event", { type: "turnStart", sessionId: s.id } as any);
+        const before = await input("turn", "cache_read");
+        g.agent.emit("event", withTurn(s.id, { fresh: 1, cacheRead: 5000, cacheWrite: 1 }));
+        await tick();
+        expect(await input("turn", "cache_read")).toBe(before);
+        g.agent.emit("event", { type: "done", sessionId: s.id } as any);
+        await tick();
+      });
+    });
   });
 
   describe("a wake on the channel session", () => {

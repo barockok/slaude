@@ -143,6 +143,7 @@ import type { GateAction, ImplicitLevel, Trust } from "../gate/types";
 import { providerSecretResolver } from "../api/tenants";
 import { parseRef } from "../../secrets";
 import { channelWorkspaceDir, proactiveWorkspaceDir } from "../../agent/workspace-claim";
+import { noteTurnInput, countsOfEvent } from "../../proactive/channel-input-metrics";
 import { onRecordingDelivered, onSessionCompacted, onSessionResult, setCompactStarter } from "../../proactive/channel-compact-consider";
 import { startChannelCompaction, type CompactTransport } from "../../proactive/channel-compact-run";
 import { channelSessionKey, isChannelSessionKey, isRootChannelEvent, neutraliseEnvelopeTags, refusalAtRoot } from "./channel-session";
@@ -2783,6 +2784,9 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     // with no route still have a size. A recorded input's result carries zero usage and is ignored.
     // Never awaited, never throws (shadow release of the channel compaction).
     if (e.type === "tokenUsage" && e.snapshot.totalInput > 0) void onSessionResult({ sessionId: e.sessionId, totalInput: e.snapshot.totalInput });
+    // A normal turn's input by kind (spec 2026-12-09 section 6a). A wake and a compaction hold the route and are counted
+    // when their ledger run ends, with their whole usage, so they are not counted here.
+    if (e.type === "tokenUsage" && routes.get(e.sessionId)?.wakeHold === undefined) void noteTurnInput({ sessionId: e.sessionId, counts: countsOfEvent(e) });
     // A compaction finished (a person's `/compact`, the CLI's own, or this runtime's): the size after it is the new measure.
     if (e.type === "compacted") void onSessionCompacted({ sessionId: e.sessionId, ...(e.preTokens !== undefined ? { preTokens: e.preTokens } : {}), ...(e.postTokens !== undefined ? { postTokens: e.postTokens } : {}) });
     const route = routes.get(e.sessionId);

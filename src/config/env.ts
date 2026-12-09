@@ -944,6 +944,12 @@ export const env = {
     minGapMinutes: (): number => numberAtLeastZero("SLAUDE_CHANNEL_COMPACT_MIN_GAP_MINUTES", 30),
     /** Time limit of one compaction run (`SLAUDE_CHANNEL_COMPACT_MAX_MINUTES`, default 5). */
     maxMinutes: (): number => numberAtLeastZero("SLAUDE_CHANNEL_COMPACT_MAX_MINUTES", 5),
+    /**
+     * `SLAUDE_CHANNEL_STABLE_PREFIX`: `off` (default, anything else unknown) or `on`. On, a channel session's
+     * request prefix (tools, then system prompt) is the same at every boot, so the provider's prompt cache
+     * matches the whole transcript: the boot-time memory block stays out of the system prompt of a resumed boot.
+     */
+    stablePrefix: (): "off" | "on" => (opt("SLAUDE_CHANNEL_STABLE_PREFIX", "off").trim().toLowerCase() === "on" ? "on" : "off"),
   },
   memory: {
     /**

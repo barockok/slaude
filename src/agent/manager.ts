@@ -200,7 +200,13 @@ export type AgentEvent =
   // `error` is the RAW detail for logs only; Slack gets the fixed text for `code`
   // (gateway/core/failure-codes.ts). `jobId` lets the gateway post once per job.
   | { type: "error"; sessionId: string; error: string; code?: FailureCode; jobId?: string; /** Settle the turn (reaction, status line) but post no failure text: its notice was already posted. */ quiet?: boolean }
-  | { type: "tokenUsage"; sessionId: string; snapshot: UsageSnapshot }
+  | {
+      type: "tokenUsage";
+      sessionId: string;
+      snapshot: UsageSnapshot;
+      /** The result's own usage, summed over the turn's model calls (the snapshot is the last call's prompt only). Absent from an older node. */
+      turnInput?: { fresh: number; cacheRead: number; cacheWrite: number };
+    }
   | { type: "compacting"; sessionId: string; trigger: "manual" | "auto" }
   // The CLI finished compacting (its `compact_boundary` message). The sizes are in tokens; post may be absent.
   | { type: "compacted"; sessionId: string; trigger: "manual" | "auto"; preTokens?: number; postTokens?: number };
@@ -1881,10 +1887,17 @@ export class AgentManager extends EventEmitter {
     // Memory must never break a turn (the brain provider's own policy). The
     // sqlite provider throws where no database is open; a node uses the
     // gateway's memory routes instead (setMemoryProvider).
-    const memBlock = await this.#memory.prefetch(sessionId).catch((e) => {
-      console.error(`[mgr] memory prefetch failed session=${sessionId}:`, e instanceof Error ? e.message : e);
-      return null;
-    });
+    // A channel session with a stable prefix (spec 2026-12-09 section 6a) keeps the block out of the system
+    // prompt once it resumes: the block is the session's own recent turns, which its transcript already holds,
+    // and it changes at every boot, which would make the whole transcript a cache miss. A first boot, and a
+    // boot after a resume miss (the started flag is cleared), have no transcript and keep it.
+    const stablePrefix = env.channelCompact.stablePrefix() === "on" && isChannelSessionKey(row.slack_thread_ts) && !!row.claude_started;
+    const memBlock = stablePrefix
+      ? null
+      : await this.#memory.prefetch(sessionId).catch((e) => {
+          console.error(`[mgr] memory prefetch failed session=${sessionId}:`, e instanceof Error ? e.message : e);
+          return null;
+        });
     const abort = new AbortController();
     const queue: string[] = [firstText];
     let resolveNext: (() => void) | null = null;
@@ -2689,10 +2702,16 @@ export class AgentManager extends EventEmitter {
           metric.tokensTotal.inc({ ...baseLabels, kind: "cache_read" }, (msg as any).usage.cache_read_input_tokens ?? 0);
           metric.tokensTotal.inc({ ...baseLabels, kind: "cache_creation" }, (msg as any).usage.cache_creation_input_tokens ?? 0);
           metric.contextWindowPct.set(snapshot.pctUsed);
+          const turnUsage = (msg as any).usage as ResultUsage;
           this.emit("event", {
             type: "tokenUsage",
             sessionId,
             snapshot,
+            turnInput: {
+              fresh: Number(turnUsage.input_tokens) || 0,
+              cacheRead: Number(turnUsage.cache_read_input_tokens) || 0,
+              cacheWrite: Number(turnUsage.cache_creation_input_tokens) || 0,
+            },
           } satisfies AgentEvent);
         }
         if (msg.is_error) {
