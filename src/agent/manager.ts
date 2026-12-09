@@ -1881,10 +1881,17 @@ export class AgentManager extends EventEmitter {
     // Memory must never break a turn (the brain provider's own policy). The
     // sqlite provider throws where no database is open; a node uses the
     // gateway's memory routes instead (setMemoryProvider).
-    const memBlock = await this.#memory.prefetch(sessionId).catch((e) => {
-      console.error(`[mgr] memory prefetch failed session=${sessionId}:`, e instanceof Error ? e.message : e);
-      return null;
-    });
+    // A channel session with a stable prefix (spec 2026-12-09 section 6a) keeps the block out of the system
+    // prompt once it resumes: the block is the session's own recent turns, which its transcript already holds,
+    // and it changes at every boot, which would make the whole transcript a cache miss. A first boot, and a
+    // boot after a resume miss (the started flag is cleared), have no transcript and keep it.
+    const stablePrefix = env.channelCompact.stablePrefix() === "on" && isChannelSessionKey(row.slack_thread_ts) && !!row.claude_started;
+    const memBlock = stablePrefix
+      ? null
+      : await this.#memory.prefetch(sessionId).catch((e) => {
+          console.error(`[mgr] memory prefetch failed session=${sessionId}:`, e instanceof Error ? e.message : e);
+          return null;
+        });
     const abort = new AbortController();
     const queue: string[] = [firstText];
     let resolveNext: (() => void) | null = null;
