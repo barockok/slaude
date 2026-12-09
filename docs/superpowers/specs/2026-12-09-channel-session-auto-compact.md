@@ -28,6 +28,8 @@ history, ends as `stopped-budget`, backs off, and after three failures the manag
 - A wake's input size has an upper bound that does not depend on how busy the channel is.
 - The recording mechanism does not change. Threads and channels keep one principle.
 - Tidying is never paid from a wake's own cap, and its cost is recorded and visible.
+- When the agent is engaged, most of its input is a prompt-cache read. The session's prefix stays
+  the same from one call to the next and from one boot to the next (section 6a).
 
 Not goals: making thread replies visible to a wake, replacing the transcript with a ledger, a
 code-built brief. Section 9 keeps those as a later phase.
@@ -65,14 +67,20 @@ Checked in three places, all on the gateway:
 2. after any result on a channel session (a root turn or a wake);
 3. before a wake starts (`startChannelWake`).
 
+There are two thresholds. Compaction reads the whole context once, and right after a result that
+read is a cache read, so the soft one waits for a warm cache:
+
+- **soft:** at point 2 only (a result just arrived, the cache is warm);
+- **hard:** at any of the three points, warm or cold.
+
 Compaction starts when all of these hold:
 
-- `estimate >= threshold`;
+- `estimate >= soft` at point 2, or `estimate >= hard` at any point;
 - no turn and no wake is running on the session, and no compaction run is open for it;
 - the last compaction of this channel started more than the minimum gap ago;
 - the budget pool has room (section 7).
 
-At point 3, a session over the threshold makes the wake return `busy` after the compaction is
+At point 3, a session over the hard threshold makes the wake return `busy` after the compaction is
 started: the channel stays due and the wake runs on the next scheduler tick, on the smaller
 transcript. A compaction that cannot start for budget does not block the wake.
 
@@ -81,12 +89,13 @@ Configuration:
 | Setting | Default | Meaning |
 |---|---|---|
 | `SLAUDE_CHANNEL_COMPACT` | `off` | `off`, `shadow` (count what would run, run nothing), `on` |
-| `SLAUDE_CHANNEL_COMPACT_TOKENS` | `60000` | threshold on the estimate |
+| `SLAUDE_CHANNEL_COMPACT_TOKENS` | `60000` | soft threshold on the estimate |
+| `SLAUDE_CHANNEL_COMPACT_HARD_TOKENS` | `120000` | hard threshold |
 | `SLAUDE_CHANNEL_COMPACT_MIN_GAP_MINUTES` | `30` | least time between two compactions of one channel |
 | `SLAUDE_CHANNEL_COMPACT_MAX_USD` | `1` | cap of one compaction run |
 
-A channel may override the threshold in agent.yaml: `channels.<ref>.compactAt: <tokens>`.
-`0` switches compaction off for that channel. The SDK's own auto-compaction stays as it is; it is
+A channel may override the soft threshold in agent.yaml: `channels.<ref>.compactAt: <tokens>`
+(the hard one is twice it). `0` switches compaction off for that channel. The SDK's own auto-compaction stays as it is; it is
 the backstop near the window's limit, and this threshold is meant to sit far below it.
 
 ## 6. The compaction run
@@ -116,6 +125,41 @@ the backstop near the window's limit, and this threshold is meant to sit far bel
   failures in a row for one channel the manager gets one private notice, and compaction for that
   channel pauses for a day. The existing "run `/new`" notice stays for that case only.
 
+## 6a. Prompt cache
+
+The cache matches a prefix: the tool list, then the system prompt, then the messages. It expires
+after minutes without use, and a read costs about a tenth of a fresh read. A recording only
+appends, so it never breaks the prefix. Three things probably do today. They are read from the
+code, not measured (section 8):
+
+- `<memory-context>` is in the system prompt and is fetched at each boot (`src/agent/manager.ts`,
+  `#buildSystemAppend`). If it differs between two boots, the whole transcript is read at full
+  price.
+- A wake is its own boot, and a session restarts when the kind of the next turn differs. A
+  person's message seconds after a wake starts a new process.
+- A wake boot and a normal boot pass different `disallowedTools`. If that changes the tool list
+  the model is sent, the prefix differs.
+
+Rules:
+
+1. **Nothing that changes between boots sits before the messages.** The memory block, the time and
+   any per-turn note move into the turn's own message. The system prompt of a channel session is a
+   function of the persona and the channel only.
+2. **One tool list for both boot kinds of a session.** A wake's limits are enforced at call time,
+   where they are enforced already. If the SDK cannot keep the list the same, the measured cost
+   of the difference decides whether a wake keeps its own boot.
+3. **Compaction is the one planned miss.** It rewrites the prefix, so the next call writes a new,
+   small cache. The minimum gap keeps it rare, and the soft threshold places it where its own
+   read is warm.
+4. **No keep-warm calls.** A call that only refreshes the cache costs a tenth of the context each
+   time, which passes the cost of one miss within about an hour. For wakes hours apart the context
+   is cold, and the threshold is what bounds the cost. A longer cache lifetime, if the provider and
+   the CLI offer one, is an operator setting and not part of this design.
+
+Rules 1 and 2 change the agent loop for every session of a persona, not only channel sessions.
+They ship behind the same flag first and are measured on a channel session before they apply
+elsewhere.
+
 ## 7. Cost tracking
 
 - **Ledger:** every run is a `background_runs` row with pass `channel-compact`, its cost and
@@ -130,9 +174,13 @@ the backstop near the window's limit, and this threshold is meant to sit far bel
   - `slaude_channel_compact_cost_usd{agent}` histogram;
   - `slaude_channel_compact_tokens{agent, when}` histogram, `when` is `before` or `after`;
   - `slaude_channel_session_estimate_tokens{agent}` histogram, observed at each check.
+  - `slaude_channel_session_input_tokens_total{agent, call, kind}`: `call` is `wake`, `turn` or
+    `compact`; `kind` is `fresh`, `cache_read` or `cache_write`. The cache-read share per call
+    kind is the number this design is judged by.
   No channel label, as with the wake metrics.
 - **Per channel:** `channel_wake_state` gains `compactions`, `compact_cost_usd` (running sum) and
-  `last_compact_at`. `/heartbeat status` at a channel's root shows them, with the current estimate.
+  `last_compact_at`. `/heartbeat status` at a channel's root shows them, with the current estimate
+  and the cache-read share of the last day.
 - **Log:** one line per run: channel, tokens before and after, cost, duration.
 
 ## 8. To measure before the build
@@ -149,6 +197,11 @@ recorded messages plus some real turns):
    number that says whether the design pays for itself.
 6. Does a pushed `/compact` consume an entry in the suppress matcher? (The 2026-11-10 note says
    `UserPromptSubmit` does not fire for a raw `/compact`. Confirm for the dispatched form.)
+
+7. Cache-read share of the first call on a second boot of the same session, a minute later: with
+   the memory block in the system prompt, and with it in the message.
+8. The same for a wake boot followed by a normal boot.
+9. The cost of one compaction warm (right after a result) and cold.
 
 If 1 or 3 fails, the fallback is a restart on a seed: archive the transcript as `/new` does and
 start the next session with the last `finish_round` text and the checklist page.
@@ -173,7 +226,10 @@ Rollback is `SLAUDE_CHANNEL_COMPACT=off`; a compacted transcript stays compacted
 - The estimate: recordings add, a result resets, a session with no result starts at zero.
 - The trigger at each of the three points; not while a turn, a wake or another compaction runs;
   the minimum gap; no room in the pool.
-- A wake due over the threshold starts the compaction and stays due.
+- The soft threshold starts a run only after a result; the hard one at any point.
+- Two boots of one channel session build the same system prompt and the same tool list (a
+  byte comparison), for a normal boot after a wake and the reverse.
+- A wake due over the hard threshold starts the compaction and stays due.
 - A person's message during a compaction waits and then gets its own route.
 - The run posts nothing and reacts to nothing.
 - Ledger row, pool accounting and the per-channel sums after `ok`, `stopped-budget`, `error`.
