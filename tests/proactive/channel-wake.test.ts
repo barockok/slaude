@@ -341,6 +341,26 @@ describe("runChannelWakes", () => {
     expect(h.posted.some((p) => p.text.includes("<#C2>"))).toBe(true);
   });
 
+  test("budget notice text: with compaction on it does not send the manager to /new", async () => {
+    const seed = async () => {
+      await ChannelWake.noteStart(AGENT, "C1", "x", "r", NOW.getTime() - H);
+      await ChannelWake.noteSettled(AGENT, "C1", { outcome: "stopped-budget", failures: 3, nextCheckAt: NOW.getTime() + H }, NOW.getTime() - MIN);
+    };
+    try {
+      process.env.SLAUDE_CHANNEL_COMPACT = "shadow";
+      await seed();
+      const h = harness();
+      await runChannelWakes(group, h.deps);
+      const text = h.posted[0]!.text;
+      expect(text).toContain("<#C1>");
+      expect(text).not.toContain("/new");
+      expect(text).toContain("compacted automatically");
+      expect(text).toContain("/heartbeat status");
+    } finally {
+      delete process.env.SLAUDE_CHANNEL_COMPACT;
+    }
+  });
+
   test("a failed dispatch ends the run as an error and backs off that channel", async () => {
     const h = harness({ transport: { dispatch: async () => { throw new Error("queue down"); } } });
     expect(await runChannelWakes(group, h.deps)).toBe("failed");

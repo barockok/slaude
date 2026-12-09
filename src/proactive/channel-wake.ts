@@ -225,7 +225,8 @@ export async function runChannelWakes(r: Run, deps: WakeDeps): Promise<WakeResul
       // A compaction since the last wake has made the session small: the streak is old news, not a size problem now.
       const compactedSince = state.lastCompactAt !== null && state.lastCompactAt > (state.lastWakeAt ?? 0);
       if (state.lastOutcome === "stopped-budget") {
-        if (!compactedSince) await tellManagerOnce(r, `wake-budget:${channel}`, `My last ${state.failures} recurring checks in <#${channel}> ran out of their per-run budget. This channel's session may be too large for the per-run cap. \`/new\` in the channel starts it over.`, notice);
+        const advice = env.channelCompact.mode() === "off" ? "This channel's session may be too large for the per-run cap. `/new` in the channel starts it over." : "This channel's session is compacted automatically when it grows large. Check `/heartbeat status` to see its size and the last compaction.";
+        if (!compactedSince) await tellManagerOnce(r, `wake-budget:${channel}`, `My last ${state.failures} recurring checks in <#${channel}> ran out of their per-run budget. ${advice}`, notice);
       } else {
         await tellManagerOnce(r, `wake-failures:${channel}`, `My last ${state.failures} recurring checks in <#${channel}> failed (last result: ${line(state.lastOutcome) || "unknown"}). Please take a look.`, notice);
       }
