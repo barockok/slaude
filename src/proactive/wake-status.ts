@@ -6,6 +6,8 @@
 import { localDay, PROACTIVE_PASSES, type BudgetConfig } from "../background/budget";
 import * as Runs from "../db/background-runs";
 import * as ChannelWake from "../db/channel-wake-state";
+import { env } from "../config/env";
+import { estimateTokens } from "./channel-compact";
 import { channelSessionWakes, wakesSwitchedOff } from "../soul/proactive";
 
 const usd = (n: number): string => `$${n.toFixed(2)}`;
@@ -31,15 +33,25 @@ export async function wakeStatusText(a: { personaId: string; agentId: string; ma
   if (wakesSwitchedOff(a.personaId)) lines.push("Wakes are off: this agent's soul says `Wake: no`.");
   else if (channels.length === 0) lines.push("No channel has proactive on.");
   else if (!a.managerId) lines.push("No wakes run: this agent has no manager.");
+  const compacting = env.channelCompact.mode() !== "off";
   for (const channel of channels) {
     const s = await ChannelWake.get(a.agentId, channel);
-    lines.push(s && s.lastWakeAt !== null ? `<#${channel}>: last wake ${when(s.lastWakeAt)} (${s.lastOutcome ?? "running"}); next check: ${when(s.nextCheckAt)}; failures in a row: ${s.failures}` : `<#${channel}>: no wake yet`);
+    let line = s && s.lastWakeAt !== null ? `<#${channel}>: last wake ${when(s.lastWakeAt)} (${s.lastOutcome ?? "running"}); next check: ${when(s.nextCheckAt)}; failures in a row: ${s.failures}` : `<#${channel}>: no wake yet`;
+    // The session's size and what keeping it small has cost, when automatic compaction is watching.
+    if (compacting) line += `; session about ${estimateTokens(s).toLocaleString("en-US")} tokens, ${s?.compactions ?? 0} compactions (${usd(s?.compactCostUsd ?? 0)} in all), last ${when(s?.lastCompactAt ?? null)}`;
+    lines.push(line);
   }
   const wakes = runs.filter((r) => r.pass === "heartbeat-wake" && r.outcome && r.outcome !== "skipped-budget");
   if (wakes.length) {
     const costs = wakes.map((r) => r.costUsd).sort((x, y) => x - y);
     const stopped = wakes.filter((r) => r.outcome === "stopped-budget").length;
     lines.push(`Last 7 days: ${wakes.length} wakes, median ${usd(costs[Math.floor(costs.length / 2)]!)}, highest ${usd(costs[costs.length - 1]!)}, ${stopped} stopped by a cap`);
+  }
+  const compactions = runs.filter((r) => r.pass === "channel-compact" && r.outcome && r.outcome !== "skipped-budget");
+  if (compactions.length) {
+    const costs = compactions.map((r) => r.costUsd).sort((x, y) => x - y);
+    const failed = compactions.filter((r) => r.outcome !== "ok").length;
+    lines.push(`Last 7 days: ${compactions.length} compactions, median ${usd(costs[Math.floor(costs.length / 2)]!)}, highest ${usd(costs[costs.length - 1]!)}, ${failed} failed`);
   }
   return lines.join("\n");
 }
