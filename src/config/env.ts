@@ -689,6 +689,12 @@ export const env = {
    * over the block's 12,000-character limit still goes out as mrkdwn. Read at post time.
    */
   slackMarkdownBlocks: (): boolean => ["1", "true", "yes", "on"].includes(opt("SLAUDE_SLACK_MARKDOWN_BLOCKS").trim().toLowerCase()),
+  /**
+   * An identity footnote on every chat message the agent posts (`SLAUDE_SLACK_IDENTITY_FOOTNOTE`, `off` default | `on`):
+   * a small context block saying whether the session runs as the agent or locked one-on-one to a person. Added by the
+   * posting code, never by the model. Read at post time.
+   */
+  slackIdentityFootnote: (): boolean => ["on", "1", "true", "yes"].includes(opt("SLAUDE_SLACK_IDENTITY_FOOTNOTE").trim().toLowerCase()),
   /** Phase 2: acted runs per channel per hour (`SLAUDE_ENGAGE_ACT_PER_HOUR`, default 12); past it a run decision is a pass. */
   engageActPerHour: (): number => posInt(opt("SLAUDE_ENGAGE_ACT_PER_HOUR"), 12, 10_000),
   /**

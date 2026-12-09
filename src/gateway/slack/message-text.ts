@@ -5,6 +5,8 @@
 // notification fallback. Reading only `m.text` hands the agent an empty or
 // one-line message, so collect text from all three, in render order.
 
+import { FOOTNOTE_BLOCK_ID } from "./format";
+
 export function messageToText(m: any): string {
   if (!m) return "";
   const out: string[] = [];
@@ -23,6 +25,8 @@ export function messageToText(m: any): string {
         for (const f of (b.fields ?? []) as any[]) push(f?.text);
         break;
       case "context":
+        // The runtime's identity footnote is not part of what was said: the agent never reads it back.
+        if (b.block_id === FOOTNOTE_BLOCK_ID) break;
         for (const e of (b.elements ?? []) as any[]) push(e?.text);
         break;
       case "rich_text":
