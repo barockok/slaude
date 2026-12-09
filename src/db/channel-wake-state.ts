@@ -41,13 +41,110 @@ function toWakeState(r: WakeRow): WakeState {
   };
 }
 
-export type ChannelWakeState = WakeState & { channelId: string };
+/**
+ * Channel session auto-compaction state (migration 0059): the estimated size of the
+ * channel's session and what its compactions cost. Sizes are tokens, `ctxRecordedChars`
+ * the characters recorded since the last measurement.
+ */
+export interface CompactState {
+  ctxTokensExact: number | null;
+  ctxRecordedChars: number;
+  ctxMeasuredAt: number | null;
+  ctxCharsPerToken: number | null;
+  compactions: number;
+  compactCostUsd: number;
+  lastCompactAt: number | null;
+  compactFailures: number;
+  compactRunId: string | null;
+}
 
-type Row = WakeRow & { channel_id: string };
+export type ChannelWakeState = WakeState & CompactState & { channelId: string };
+
+type Row = WakeRow & {
+  channel_id: string;
+  ctx_tokens_exact: number | string | null;
+  ctx_recorded_chars: number | string;
+  ctx_measured_at: number | string | null;
+  ctx_chars_per_token: number | string | null;
+  compactions: number | string;
+  compact_cost_usd: number | string;
+  last_compact_at: number | string | null;
+  compact_failures: number | string;
+  compact_run_id: string | null;
+};
+
+function toChannelState(r: Row): ChannelWakeState {
+  return {
+    ...toWakeState(r),
+    channelId: r.channel_id,
+    ctxTokensExact: num(r.ctx_tokens_exact),
+    ctxRecordedChars: Number(r.ctx_recorded_chars),
+    ctxMeasuredAt: num(r.ctx_measured_at),
+    ctxCharsPerToken: num(r.ctx_chars_per_token),
+    compactions: Number(r.compactions),
+    compactCostUsd: Number(r.compact_cost_usd),
+    lastCompactAt: num(r.last_compact_at),
+    compactFailures: Number(r.compact_failures),
+    compactRunId: r.compact_run_id,
+  };
+}
 
 export async function get(agentId: string, channelId: string): Promise<ChannelWakeState | null> {
   const r = await db.one<Row>(`SELECT * FROM channel_wake_state WHERE agent_id = ? AND channel_id = ?`, [agentId, channelId]);
-  return r ? { ...toWakeState(r), channelId: r.channel_id } : null;
+  return r ? toChannelState(r) : null;
+}
+
+/** Fewest characters recorded between two measurements for the ratio to be learned from them. */
+const MIN_CHARS_TO_LEARN = 2000;
+const MIN_RATIO = 1.5;
+const MAX_RATIO = 6;
+
+/**
+ * The session's characters-per-token ratio after a measurement. When the earlier exact
+ * size is known, the new one is larger and at least 2000 characters were recorded between,
+ * the measured ratio is `recorded / growth`, clamped to 1.5..6, and blended half and half
+ * with the stored one (taken as it is when there is none). Otherwise the stored one stays.
+ */
+export function nextCharsPerToken(i: { previousExact: number | null; newExact: number; recordedChars: number; stored: number | null }): number | null {
+  if (i.previousExact === null || i.newExact <= i.previousExact || i.recordedChars < MIN_CHARS_TO_LEARN) return i.stored;
+  const measured = Math.min(MAX_RATIO, Math.max(MIN_RATIO, i.recordedChars / (i.newExact - i.previousExact)));
+  return i.stored === null ? measured : (measured + i.stored) / 2;
+}
+
+/** A recording was delivered without a model call: its characters add to the session's estimate. */
+export async function noteRecorded(agentId: string, channelId: string, chars: number, now: number, teamId?: string | null): Promise<void> {
+  await db.run(
+    `INSERT INTO channel_wake_state (agent_id, channel_id, ctx_recorded_chars, updated_at, boundary_id)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (agent_id, channel_id) DO UPDATE SET
+       boundary_id = COALESCE(channel_wake_state.boundary_id, excluded.boundary_id),
+       ctx_recorded_chars = channel_wake_state.ctx_recorded_chars + excluded.ctx_recorded_chars,
+       updated_at = excluded.updated_at`,
+    [agentId, channelId, Math.max(0, Math.round(chars)), now, boundaryOnly(teamId, channelId)],
+  );
+}
+
+/**
+ * A result gave the session's exact input size: it replaces the estimate, the recorded
+ * characters restart from zero, and the ratio is updated from what was recorded since the
+ * last measurement. A recording that lands between the read and the write is lost to the
+ * estimate; the next measurement corrects it.
+ */
+export async function noteMeasured(agentId: string, channelId: string, totalInput: number, now: number, teamId?: string | null): Promise<void> {
+  const prev = await get(agentId, channelId);
+  const ratio = nextCharsPerToken({ previousExact: prev?.ctxTokensExact ?? null, newExact: totalInput, recordedChars: prev?.ctxRecordedChars ?? 0, stored: prev?.ctxCharsPerToken ?? null });
+  await db.run(
+    `INSERT INTO channel_wake_state (agent_id, channel_id, ctx_tokens_exact, ctx_recorded_chars, ctx_measured_at, ctx_chars_per_token, updated_at, boundary_id)
+     VALUES (?, ?, ?, 0, ?, ?, ?, ?)
+     ON CONFLICT (agent_id, channel_id) DO UPDATE SET
+       boundary_id = COALESCE(channel_wake_state.boundary_id, excluded.boundary_id),
+       ctx_tokens_exact = excluded.ctx_tokens_exact,
+       ctx_recorded_chars = 0,
+       ctx_measured_at = excluded.ctx_measured_at,
+       ctx_chars_per_token = excluded.ctx_chars_per_token,
+       updated_at = excluded.updated_at`,
+    [agentId, channelId, Math.round(totalInput), now, ratio, now, boundaryOnly(teamId, channelId)],
+  );
 }
 
 /**

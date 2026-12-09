@@ -33,7 +33,7 @@ export async function wakeStatusText(a: { personaId: string; agentId: string; ma
   else if (!a.managerId) lines.push("No wakes run: this agent has no manager.");
   for (const channel of channels) {
     const s = await ChannelWake.get(a.agentId, channel);
-    lines.push(s ? `<#${channel}>: last wake ${when(s.lastWakeAt)} (${s.lastOutcome ?? "running"}); next check: ${when(s.nextCheckAt)}; failures in a row: ${s.failures}` : `<#${channel}>: no wake yet`);
+    lines.push(s && s.lastWakeAt !== null ? `<#${channel}>: last wake ${when(s.lastWakeAt)} (${s.lastOutcome ?? "running"}); next check: ${when(s.nextCheckAt)}; failures in a row: ${s.failures}` : `<#${channel}>: no wake yet`);
   }
   const wakes = runs.filter((r) => r.pass === "heartbeat-wake" && r.outcome && r.outcome !== "skipped-budget");
   if (wakes.length) {

@@ -42,6 +42,9 @@ describe("/heartbeat status", () => {
     expect(t).toContain("1 stopped by a cap");
     expect(t).toContain("<#CONE>: last wake 2026-10-26 12:00 UTC");
     expect(t).toContain("<#CTWO>: no wake yet");
+    // A row that only holds a session size (no wake ever started) is still "no wake yet".
+    await ChannelWake.noteRecorded("A1", "CTWO", 500, NOW.getTime());
+    expect(await status()).toContain("<#CTWO>: no wake yet");
     expect(t).not.toContain("Mode:");
     expect(t).not.toContain("Last wake:");
   });

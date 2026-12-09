@@ -3,6 +3,19 @@ import { db } from "../../src/db/schema";
 import * as Runs from "../../src/db/background-runs";
 import * as S from "../../src/db/channel-wake-state";
 
+/** The compaction fields of a row that never recorded or measured anything. */
+const FRESH_SIZE = {
+  ctxTokensExact: null,
+  ctxRecordedChars: 0,
+  ctxMeasuredAt: null,
+  ctxCharsPerToken: null,
+  compactions: 0,
+  compactCostUsd: 0,
+  lastCompactAt: null,
+  compactFailures: 0,
+  compactRunId: null,
+};
+
 beforeEach(async () => {
   await db.run("DELETE FROM channel_wake_state");
 });
@@ -23,7 +36,7 @@ describe("channel wake state", () => {
     await S.noteStart("A1", "C1", "h1", "run1", 100);
     await S.noteFinished("A1", "C1", 500, 150);
     await S.noteSettled("A1", "C1", { outcome: "ok", failures: 0, nextCheckAt: null }, 160);
-    expect(await S.get("A1", "C1")).toEqual({ agentId: "A1", channelId: "C1", nextCheckAt: 500, lastWakeAt: 100, finishedAt: 150, lastOutcome: "ok", failures: 0, checklistHash: "h1" });
+    expect(await S.get("A1", "C1")).toEqual({ agentId: "A1", channelId: "C1", nextCheckAt: 500, lastWakeAt: 100, finishedAt: 150, lastOutcome: "ok", failures: 0, checklistHash: "h1", ...FRESH_SIZE });
   });
   test("settling with a time replaces it; a later start keeps it", async () => {
     await S.noteFinished("A1", "C1", 500, 150);
@@ -59,5 +72,71 @@ describe("channel wake state", () => {
   });
   test("an unknown run has no channel", async () => {
     expect(await S.channelOfRun("nope")).toBeNull();
+  });
+});
+
+describe("channel session size", () => {
+  test("a recording adds its characters, per agent and channel", async () => {
+    await S.noteRecorded("A1", "C1", 400, 100);
+    await S.noteRecorded("A1", "C1", 250, 110);
+    await S.noteRecorded("A1", "C2", 7, 120);
+    expect((await S.get("A1", "C1"))?.ctxRecordedChars).toBe(650);
+    expect((await S.get("A1", "C2"))?.ctxRecordedChars).toBe(7);
+    expect((await S.get("A1", "C1"))?.ctxTokensExact).toBeNull();
+  });
+
+  test("a recording leaves the wake fields as they were", async () => {
+    await S.noteStart("A1", "C1", "h1", "run1", 100);
+    await S.noteRecorded("A1", "C1", 400, 150);
+    const s = await S.get("A1", "C1");
+    expect(s).toMatchObject({ lastWakeAt: 100, checklistHash: "h1", ctxRecordedChars: 400 });
+  });
+
+  test("a measurement sets the exact size, resets the recorded characters and keeps the rest", async () => {
+    await S.noteRecorded("A1", "C1", 400, 100);
+    await S.noteMeasured("A1", "C1", 50_000, 200);
+    expect(await S.get("A1", "C1")).toMatchObject({ ctxTokensExact: 50_000, ctxRecordedChars: 0, ctxMeasuredAt: 200, ctxCharsPerToken: null });
+    await S.noteMeasured("B1", "C9", 1_000, 300);
+    expect(await S.get("B1", "C9")).toMatchObject({ ctxTokensExact: 1_000, ctxRecordedChars: 0, ctxMeasuredAt: 300 });
+  });
+
+  test("a second measurement learns the ratio from what was recorded between", async () => {
+    await S.noteMeasured("A1", "C1", 10_000, 100);
+    await S.noteRecorded("A1", "C1", 25_000, 110);
+    await S.noteMeasured("A1", "C1", 20_000, 200);
+    expect((await S.get("A1", "C1"))?.ctxCharsPerToken).toBeCloseTo(2.5, 6);
+  });
+
+  test("the other columns survive the wake upserts", async () => {
+    await S.noteRecorded("A1", "C1", 400, 100);
+    await S.noteMeasured("A1", "C1", 9_000, 110);
+    await S.noteRecorded("A1", "C1", 90, 120);
+    await S.noteStart("A1", "C1", "h", "run1", 130);
+    await S.noteFinished("A1", "C1", 500, 140);
+    await S.noteSettled("A1", "C1", { outcome: "ok", failures: 0, nextCheckAt: null }, 150);
+    expect(await S.get("A1", "C1")).toMatchObject({ ctxTokensExact: 9_000, ctxRecordedChars: 90, ctxMeasuredAt: 110 });
+  });
+});
+
+describe("nextCharsPerToken", () => {
+  test("no earlier size: nothing to learn, the stored ratio stays", () => {
+    expect(S.nextCharsPerToken({ previousExact: null, newExact: 10_000, recordedChars: 25_000, stored: null })).toBeNull();
+    expect(S.nextCharsPerToken({ previousExact: null, newExact: 10_000, recordedChars: 25_000, stored: 3 })).toBe(3);
+  });
+  test("the size did not grow, or too little was recorded: the stored ratio stays", () => {
+    expect(S.nextCharsPerToken({ previousExact: 10_000, newExact: 10_000, recordedChars: 25_000, stored: 3 })).toBe(3);
+    expect(S.nextCharsPerToken({ previousExact: 10_000, newExact: 8_000, recordedChars: 25_000, stored: null })).toBeNull();
+    expect(S.nextCharsPerToken({ previousExact: 10_000, newExact: 10_500, recordedChars: 1_999, stored: 3 })).toBe(3);
+  });
+  test("the first measured ratio is taken as it is, at 2000 characters or more", () => {
+    expect(S.nextCharsPerToken({ previousExact: 10_000, newExact: 11_000, recordedChars: 2_000, stored: null })).toBe(2);
+  });
+  test("a later one is blended half and half with the stored ratio", () => {
+    expect(S.nextCharsPerToken({ previousExact: 10_000, newExact: 20_000, recordedChars: 40_000, stored: 2 })).toBe(3);
+  });
+  test("the measured ratio is clamped to 1.5..6 before the blend", () => {
+    expect(S.nextCharsPerToken({ previousExact: 0, newExact: 1_000, recordedChars: 100_000, stored: null })).toBe(6);
+    expect(S.nextCharsPerToken({ previousExact: 0, newExact: 100_000, recordedChars: 2_000, stored: null })).toBe(1.5);
+    expect(S.nextCharsPerToken({ previousExact: 0, newExact: 1_000, recordedChars: 100_000, stored: 2 })).toBe(4);
   });
 });
