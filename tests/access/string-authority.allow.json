@@ -1179,7 +1179,7 @@
     "file": "src/gateway/slack/identity-footnote.ts",
     "pattern": "locked_user",
     "lines": [
-      "return identityFootnote(lock?.locked_user ?? null);"
+      "return identityFootnote(lock?.locked_user ?? null, mode);"
     ],
     "reason": "reads the lock owner only to show it in the identity footnote; no decision is made from it"
   }

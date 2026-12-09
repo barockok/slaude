@@ -2,7 +2,7 @@
  * The identity footnote: a very small line under each chat message the agent posts, saying under which identity
  * the session runs: the agent's own, or locked one-on-one (`/1on1`) to a person (in a locked thread the agent's
  * tools run as that person). The posting code adds it, never the model: the model does not write it, is not told
- * about it and cannot remove it. Off unless `SLAUDE_SLACK_IDENTITY_FOOTNOTE=on`; off, no payload changes.
+ * about it and cannot remove it. Off unless `SLAUDE_SLACK_IDENTITY_FOOTNOTE` is `text` or `emoji`; off, no payload changes.
  *
  * Which messages is declared on the outbound profiles (`footnote` in outbound.ts), so a new path gets it by
  * declaring it. Only a message posted inside a thread has one (a channel's root cannot be locked; a DM's reply
@@ -17,9 +17,18 @@ import { PROFILES, type OutboundKind } from "./outbound";
 export { FOOTNOTE_BLOCK_ID } from "./format";
 
 export const AGENT_FOOTNOTE = "Agent identity";
+/** The emoji form: Slack shortcodes, so the source holds no emoji character. It names nobody, so it mentions nobody. */
+export const AGENT_EMOJI = ":robot_face:";
+export const LOCKED_EMOJI = ":lock:";
 
-/** The footnote text. A person is shown by mention: no display name is cached here, and a lookup would add a Slack call to every post. */
-export function identityFootnote(lockedUser?: string | null): string {
+export type FootnoteMode = "text" | "emoji";
+
+/**
+ * The footnote. As text a person is shown by mention: no display name is cached here, and a lookup would add a
+ * Slack call to every post. As an emoji only the kind of identity shows: the agent's own, or locked to someone.
+ */
+export function identityFootnote(lockedUser?: string | null, mode: FootnoteMode = "text"): string {
+  if (mode === "emoji") return lockedUser ? LOCKED_EMOJI : AGENT_EMOJI;
   return lockedUser ? `1on1 with <@${lockedUser}>` : AGENT_FOOTNOTE;
 }
 
@@ -41,12 +50,13 @@ const isSlackTs = (t: unknown): t is string => typeof t === "string" && /^\d+\.\
  * tools ran under (a post_message into another thread still carries the session's identity).
  */
 export async function footnoteFor(kind: OutboundKind, sentThread: string | null | undefined, lockThread?: Thread): Promise<string | null> {
-  if (!PROFILES[kind].footnote || !env.slackIdentityFootnote()) return null;
+  const mode = env.slackIdentityFootnote();
+  if (!PROFILES[kind].footnote || mode === "off") return null;
   if (!isSlackTs(sentThread)) return null;
-  if (!lockThread || !isSlackTs(lockThread.threadTs)) return AGENT_FOOTNOTE;
+  if (!lockThread || !isSlackTs(lockThread.threadTs)) return identityFootnote(null, mode);
   try {
     const lock = await OneOnOne.find(lockThread.channel, lockThread.threadTs);
-    return identityFootnote(lock?.locked_user ?? null);
+    return identityFootnote(lock?.locked_user ?? null, mode);
   } catch (e) {
     if (!warned) {
       warned = true;

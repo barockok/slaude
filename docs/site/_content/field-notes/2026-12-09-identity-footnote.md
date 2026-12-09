@@ -37,3 +37,12 @@ In a thread locked with `/1on1` the agent's tools run as the person who locked i
 - The echo of the agent's own message is read by `messageToText`; a message with the footnote as a block is unaffected, and one with the italic line keeps it.
 - Switching it on changes the outbound format (one or two blocks where a message had none or one). Off, every payload is unchanged.
 - Not run against a live Slack workspace; the tests use fake clients.
+
+## Two forms
+
+`SLAUDE_SLACK_IDENTITY_FOOTNOTE=text` (`on` means the same) writes the line above. `emoji` writes one emoji
+instead: `:robot_face:` for the agent's own identity, `:lock:` for a locked thread. It says which kind of
+identity and not whose, so it carries no mention and notifies nobody. Both are the same context block with the
+same `block_id`, so everything else (only in a thread, rebuilt on an edit, skipped on the way back in) is shared.
+When the block form cannot be used the emoji is appended as a last line on its own, without italics. The source
+holds Slack shortcodes, never an emoji character.

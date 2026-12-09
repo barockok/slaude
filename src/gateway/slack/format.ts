@@ -191,7 +191,8 @@ export function slackMessage(text: string, opts: { flag: boolean; update?: boole
   if (opts.flag && fits && text.length <= MARKDOWN_BLOCK_MAX && text.trim()) return { text, blocks: [{ type: "markdown", text }, context] };
   const t = opts.flag ? mdToMrkdwn(text) : text;
   if (fits && t.trim() && t.length <= SECTION_TEXT_MAX) return { text: t, blocks: [{ type: "section", text: { type: "mrkdwn", text: t } }, context] };
-  const line = `_${fn}_`;
+  // An emoji stands alone; text is set in italics so it reads as a note and not as the agent's words.
+  const line = /^:[a-z0-9_+-]+:$/.test(fn) ? fn : `_${fn}_`;
   return { text: t.trim() ? `${t}\n\n${line}` : line, ...(opts.update ? { blocks: [] } : {}) };
 }
 

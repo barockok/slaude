@@ -9,7 +9,7 @@ import { __clearGuardrailsForTests, applyGuardrailChange } from "../src/db/guard
 import { __resetGuardrailSnapshotsForTests, refreshGuardrails } from "../src/guardrails/snapshot";
 import * as OneOnOne from "../src/db/one-on-one";
 import { FOOTNOTE_BLOCK_ID, MARKDOWN_BLOCK_MAX, SECTION_TEXT_MAX, SLACK_MAX_TEXT, slackMessage, slackMessageChunks } from "../src/gateway/slack/format";
-import { AGENT_FOOTNOTE, __resetFootnoteWarningForTests, footnoteFor, identityFootnote } from "../src/gateway/slack/identity-footnote";
+import { AGENT_EMOJI, AGENT_FOOTNOTE, LOCKED_EMOJI, __resetFootnoteWarningForTests, footnoteFor, identityFootnote } from "../src/gateway/slack/identity-footnote";
 import { __resetHeldDecisionsForTests, deliver, PROFILES, setOutboundApprover, type OutboundKind } from "../src/gateway/slack/outbound";
 import { messageToText } from "../src/gateway/slack/message-text";
 import { SlackSurface } from "../src/gateway/slack/surface";
@@ -48,6 +48,27 @@ describe("the footnote text", () => {
     expect(identityFootnote()).toBe("Agent identity");
     expect(identityFootnote(null)).toBe("Agent identity");
     expect(identityFootnote("U0LOCKED")).toBe("1on1 with <@U0LOCKED>");
+  });
+  test("as an emoji it tells the two identities apart and names nobody", () => {
+    expect(identityFootnote(null, "emoji")).toBe(":robot_face:");
+    expect(identityFootnote("U0LOCKED", "emoji")).toBe(":lock:");
+    expect(identityFootnote("U0LOCKED", "emoji")).not.toContain("U0LOCKED");
+    expect(AGENT_EMOJI).not.toBe(LOCKED_EMOJI);
+  });
+});
+
+describe("the setting", () => {
+  test("off by default; on and text mean text; emoji is its own mode; anything else is off", async () => {
+    const { env } = await import("../src/config/env");
+    const read = (v?: string) => {
+      if (v === undefined) delete process.env[FOOT];
+      else process.env[FOOT] = v;
+      return env.slackIdentityFootnote();
+    };
+    expect(read()).toBe("off");
+    for (const v of ["on", "1", "true", "yes", "text", " TEXT "]) expect(read(v)).toBe("text");
+    for (const v of ["emoji", " Emoji "]) expect(read(v)).toBe("emoji");
+    for (const v of ["off", "0", "", "emoticon"]) expect(read(v)).toBe("off");
   });
 });
 
@@ -99,6 +120,12 @@ describe("slackMessage", () => {
   test("an empty text is only the italic line (a section cannot be empty)", () => {
     expect(slackMessage("", { flag: false, footnote: FN })).toEqual({ text: "_Agent identity_" });
   });
+  test("an emoji footnote is a context block like the text one, and stands alone (no italics) when it must be a line", () => {
+    expect(slackMessage("hi", { flag: true, footnote: ":lock:" })).toEqual({ text: "hi", blocks: [{ type: "markdown", text: "hi" }, ctxBlock(":lock:")] });
+    const long = "a".repeat(SECTION_TEXT_MAX + 1);
+    expect(slackMessage(long, { flag: false, footnote: ":robot_face:" })).toEqual({ text: `${long}\n\n:robot_face:` });
+    expect(slackMessage("", { flag: false, footnote: ":lock:" })).toEqual({ text: ":lock:" });
+  });
   test("chunks: the footnote goes on the last chunk only", () => {
     const text = "a".repeat(25) + "b".repeat(25) + "c".repeat(5);
     const parts = slackMessageChunks(text, { flag: false, footnote: FN }, 25);
@@ -123,6 +150,19 @@ describe("profiles", () => {
     expect(await footnoteFor("runtime", "1.1", T)).toBeNull();
     expect(await footnoteFor("proactive_post", "1.1", T)).toBeNull();
     expect(await footnoteFor("canvas", "1.1")).toBeNull();
+  });
+  test("emoji mode: a robot for the agent's own identity, a lock for a locked thread, and no mention", async () => {
+    process.env[FOOT] = "emoji";
+    const T = { channel: "C0EMOJI", threadTs: "7.7" };
+    expect(await footnoteFor("reply", "7.7", T)).toBe(":robot_face:");
+    expect(await footnoteFor("reply", "7.7", null)).toBe(":robot_face:");
+    expect(await footnoteFor("reply", undefined, T)).toBeNull();
+    const find = spyOn(OneOnOne, "find").mockResolvedValue({ locked_user: "U0LOCKED" } as never);
+    try {
+      expect(await footnoteFor("reply", "7.7", T)).toBe(":lock:");
+    } finally {
+      find.mockRestore();
+    }
   });
   test("only a real thread_ts counts: a root, or a synthetic session key, has none", async () => {
     process.env[FOOT] = "on";
