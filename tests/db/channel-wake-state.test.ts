@@ -220,6 +220,17 @@ describe("channel compaction runs", () => {
     await S.noteCompactSettled("A1", a, { ok: true, costUsd: 0 }, 500);
     expect((await S.get("A1", "C1"))?.failures).toBe(4);
   });
+  test("runningOn: true only while the named ledger run is unfinished", async () => {
+    expect(await S.runningOn("A1", "C1")).toEqual({ wake: false, compact: false });
+    const w = await Runs.start({ agentId: "A1", pass: "heartbeat-wake", scope: "channel:C1", day: "2026-10-26", startedAt: 100 });
+    const c = await open();
+    await S.noteStart("A1", "C1", "h", w, 100);
+    await S.noteCompactStart("A1", "C1", c, 100);
+    expect(await S.runningOn("A1", "C1")).toEqual({ wake: true, compact: true });
+    await Runs.finish(w, { tokens: T0, costUsd: 0, outcome: "ok" });
+    await Runs.finish(c, { tokens: T0, costUsd: 0, outcome: "ok" });
+    expect(await S.runningOn("A1", "C1")).toEqual({ wake: false, compact: false });
+  });
   test("a run that no longer holds the channel settles nothing", async () => {
     const a = await open();
     await S.noteCompactStart("A1", "C1", a, 100);

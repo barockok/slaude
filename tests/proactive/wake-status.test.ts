@@ -48,6 +48,30 @@ describe("/heartbeat status", () => {
     expect(t).not.toContain("Mode:");
     expect(t).not.toContain("Last wake:");
   });
+  test("an open wake run shows as running, not the previous outcome; a finished one shows its outcome", async () => {
+    await ChannelWake.noteSettled("A1", "CONE", { outcome: "stopped-budget", failures: 1, nextCheckAt: null }, NOW.getTime() - 3_600_000);
+    const id = await Runs.start({ agentId: "A1", pass: "heartbeat-wake", scope: "channel:CONE", day: "2026-10-26", startedAt: NOW.getTime() });
+    await ChannelWake.noteStart("A1", "CONE", "h", id, NOW.getTime());
+    const open = await status();
+    expect(open).toContain("(running)");
+    expect(open).not.toContain("stopped-budget)");
+    await Runs.finish(id, { tokens: T, costUsd: 0, outcome: "ok" });
+    await ChannelWake.noteSettled("A1", "CONE", { outcome: "ok", failures: 0, nextCheckAt: null }, NOW.getTime());
+    expect(await status()).toContain("(ok)");
+  });
+  test("an open compaction run is shown as running", async () => {
+    process.env.SLAUDE_CHANNEL_COMPACT = "shadow";
+    try {
+      await ChannelWake.noteStart("A1", "CONE", "h", "gone", NOW.getTime());
+      const id = await Runs.start({ agentId: "A1", pass: "channel-compact", scope: "channel-compact:CONE", day: "2026-10-26", startedAt: NOW.getTime() });
+      await ChannelWake.noteCompactStart("A1", "CONE", id, NOW.getTime());
+      expect(await status()).toContain("compaction running");
+      await Runs.finish(id, { tokens: T, costUsd: 0, outcome: "ok" });
+      expect(await status()).not.toContain("compaction running");
+    } finally {
+      delete process.env.SLAUDE_CHANNEL_COMPACT;
+    }
+  });
   describe("cache share (stable prefix on)", () => {
     afterEach(() => delete process.env.SLAUDE_CHANNEL_STABLE_PREFIX);
     async function row(pass: string, scope: string, tokens: { input: number; cache_read: number; cache_write: number }, startedAt = NOW.getTime() - 3_600_000) {

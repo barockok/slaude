@@ -274,3 +274,18 @@ export async function noteCompactSettled(agentId: string, runId: string, s: { ok
   );
   return res.changes > 0 ? channel : null;
 }
+
+/**
+ * Whether a wake or a compaction is running on the channel: its row names a run whose ledger row is
+ * not finished. A run that has ended or is unknown does not count, as in `noteStart`.
+ */
+export async function runningOn(agentId: string, channelId: string): Promise<{ wake: boolean; compact: boolean }> {
+  const r = await db.one<{ wake: number | string; compact: number | string }>(
+    `SELECT
+       CASE WHEN EXISTS (SELECT 1 FROM background_runs r WHERE r.id = w.open_run_id AND r.outcome IS NULL) THEN 1 ELSE 0 END AS wake,
+       CASE WHEN EXISTS (SELECT 1 FROM background_runs r WHERE r.id = w.compact_run_id AND r.outcome IS NULL) THEN 1 ELSE 0 END AS compact
+     FROM channel_wake_state w WHERE w.agent_id = ? AND w.channel_id = ?`,
+    [agentId, channelId],
+  );
+  return { wake: Number(r?.wake ?? 0) === 1, compact: Number(r?.compact ?? 0) === 1 };
+}
