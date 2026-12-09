@@ -241,6 +241,13 @@ const channelEntry = z
         .boolean(typeMessage({ other: "must be true or false", null: "has no value: set it, or remove the key" }))
         .describe("true lets the agent wake in this channel on its own and speak up; false keeps it silent here. Setting it implies a channel session. Leave the key out to change nothing.")
         .optional(),
+      compactAt: optional(
+        z
+          .number(typeMessage({ other: "must be a non-negative whole number" }))
+          .int("must be a non-negative whole number")
+          .min(0, "must be a non-negative whole number")
+          .describe("Estimated size, in tokens, at which this channel's long-lived session is tidied by compaction (the hard threshold is twice this value). 0 switches compaction off for this channel. Leave the key out for the deployment default (SLAUDE_CHANNEL_COMPACT_TOKENS). Only has an effect where SLAUDE_CHANNEL_COMPACT is on or shadow. Example: 80000"),
+      ),
       engage: optional(engageSchema.describe("Whether the agent takes part in this channel without an @mention, and whether that is live or only logged. Leave the key out for the deployment default at shadow.")),
     },
     typeMessage({ other: "must be a mapping" }),

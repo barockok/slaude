@@ -51,6 +51,12 @@ export const ChannelEngageSchema = z.object({
   mode: z.enum(["shadow", "on"]).optional(),
 });
 
+/** Per-channel compaction threshold from agent.yaml `channels.<ref>.compactAt`: the soft one in tokens, 0 = off for the channel. */
+export const ChannelCompactSchema = z.object({
+  channel: z.string().regex(/^[CGD][A-Z0-9]+$/),
+  compactAt: z.number().int().min(0),
+});
+
 /** A sub-mandate for a kind of place, from a `## Scope dm|public|trusted` block. */
 export const ScopeMandateSchema = z.object({
   scope: z.enum(["dm", "public", "trusted"]),
@@ -167,6 +173,8 @@ export const SoulDataSchema = z.object({
   channelOverrides: z.array(ChannelOverrideSchema).default([]),
   /** Per-channel `engage` settings (agent.yaml only). Empty = every channel at the deployment default. */
   channelEngage: z.array(ChannelEngageSchema).default([]),
+  /** Per-channel `compactAt` settings (agent.yaml only). Empty = every channel at the deployment threshold. */
+  channelCompact: z.array(ChannelCompactSchema).default([]),
   /**
    * Extra names the persona answers to (agent.yaml `aliases`), NFKC-normalised.
    * Reading is lenient: a stored list that fails the alias rules (an older or
@@ -197,6 +205,7 @@ export const SoulDataStrictSchema = SoulDataSchema.extend({
 
 export type ApproverEntry = z.infer<typeof ApproverEntrySchema>;
 export type ChannelEngage = z.infer<typeof ChannelEngageSchema>;
+export type ChannelCompact = z.infer<typeof ChannelCompactSchema>;
 export type ChannelOverride = z.infer<typeof ChannelOverrideSchema>;
 export type ScopeMandate = z.infer<typeof ScopeMandateSchema>;
 export type SoulData = z.infer<typeof SoulDataSchema>;
