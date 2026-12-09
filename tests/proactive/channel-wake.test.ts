@@ -326,6 +326,21 @@ describe("runChannelWakes", () => {
     expect(h.posted[1]!.text).toContain("<#C2>");
   });
 
+  test("stopped-budget notice: none when a compaction finished after the last wake, still sent when none did", async () => {
+    const h = harness({ channelsOn: () => ["C1", "C2"] });
+    for (const c of ["C1", "C2"]) {
+      await ChannelWake.noteStart(AGENT, c, "x", "r", NOW.getTime() - H);
+      await ChannelWake.noteSettled(AGENT, c, { outcome: "stopped-budget", failures: 3, nextCheckAt: NOW.getTime() + H }, NOW.getTime() - MIN);
+    }
+    // C1 was compacted after its last wake (the streak was left over from before); C2 was compacted before it.
+    await db.run("UPDATE channel_wake_state SET last_compact_at = ? WHERE channel_id = 'C1'", [NOW.getTime() - 10 * MIN]);
+    await db.run("UPDATE channel_wake_state SET last_compact_at = ? WHERE channel_id = 'C2'", [NOW.getTime() - 2 * H]);
+    await runChannelWakes(group, h.deps);
+    expect(h.posted.map((p) => p.text).filter((t) => t.includes("per-run budget"))).toHaveLength(1);
+    expect(h.posted.some((p) => p.text.includes("<#C1>"))).toBe(false);
+    expect(h.posted.some((p) => p.text.includes("<#C2>"))).toBe(true);
+  });
+
   test("a failed dispatch ends the run as an error and backs off that channel", async () => {
     const h = harness({ transport: { dispatch: async () => { throw new Error("queue down"); } } });
     expect(await runChannelWakes(group, h.deps)).toBe("failed");
