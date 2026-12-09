@@ -232,6 +232,20 @@ export async function markStarted(id: string): Promise<void> {
 }
 
 /**
+ * Whether a channel session has a transcript: its row (by the reserved `channel:<id>` key) has started a query
+ * and not been reset since. `markStarted` sets the flag at the first turn and `clearStarted` clears it when a
+ * restart finds no transcript, so it is the one signal that a resume would load something. A retired
+ * (`/new`) session's key is rewritten, so it never matches.
+ */
+export async function channelSessionStarted(a: { personaId: string; channelId: string; teamId?: string | null }): Promise<boolean> {
+  const row = await db.one<{ claude_started: number | boolean }>(
+    `SELECT claude_started FROM sessions WHERE slack_channel_id = ? AND slack_thread_ts = ? AND persona_id = ?${a.teamId ? " AND slack_team_id = ?" : ""}`,
+    [a.channelId, `channel:${a.channelId}`, a.personaId, ...(a.teamId ? [a.teamId] : [])],
+  );
+  return !!row && Number(row.claude_started) === 1;
+}
+
+/**
  * Sessions created before this change (2026-11-17T06:51:16Z, the time the release candidate was tagged) that
  * had already started a query had their first turn before the thread head existed. They carry a NULL
  * marker, and a head in the middle of their conversation would be wrong, so at claim time such a row

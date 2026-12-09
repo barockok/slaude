@@ -47,9 +47,12 @@ export async function wakeStatusText(a: { personaId: string; agentId: string; ma
   const compacting = env.channelCompact.mode() !== "off";
   for (const channel of channels) {
     const s = await ChannelWake.get(a.agentId, channel);
-    let line = s && s.lastWakeAt !== null ? `<#${channel}>: last wake ${when(s.lastWakeAt)} (${s.lastOutcome ?? "running"}); next check: ${when(s.nextCheckAt)}; failures in a row: ${s.failures}` : `<#${channel}>: no wake yet`;
+    // The previous outcome stays on the row while a new run is open, so the open run is asked for.
+    const running = await ChannelWake.runningOn(a.agentId, channel);
+    let line = s && s.lastWakeAt !== null ? `<#${channel}>: last wake ${when(s.lastWakeAt)} (${running.wake ? "running" : (s.lastOutcome ?? "running")}); next check: ${when(s.nextCheckAt)}; failures in a row: ${s.failures}` : `<#${channel}>: no wake yet`;
     // The session's size and what keeping it small has cost, when automatic compaction is watching.
     if (compacting) line += `; session about ${estimateTokens(s).toLocaleString("en-US")} tokens, ${s?.compactions ?? 0} compactions (${usd(s?.compactCostUsd ?? 0)} in all), last ${when(s?.lastCompactAt ?? null)}`;
+    if (running.compact) line += "; compaction running";
     // With the stable prefix on: how much of what the channel's wakes and compactions read in the last day came from the
     // cache, from the ledger rows' token counts. People's turns are not in the ledger, so they are not in this share.
     if (env.channelCompact.stablePrefix() === "on") line += cacheShare(runs, channel, a.now.getTime());
