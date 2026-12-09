@@ -144,7 +144,7 @@ import { providerSecretResolver } from "../api/tenants";
 import { parseRef } from "../../secrets";
 import { channelWorkspaceDir, proactiveWorkspaceDir } from "../../agent/workspace-claim";
 import { onRecordingDelivered, onSessionCompacted, onSessionResult, setCompactStarter } from "../../proactive/channel-compact-consider";
-import { startChannelCompaction } from "../../proactive/channel-compact-run";
+import { startChannelCompaction, type CompactTransport } from "../../proactive/channel-compact-run";
 import { channelSessionKey, isChannelSessionKey, isRootChannelEvent, neutraliseEnvelopeTags, refusalAtRoot } from "./channel-session";
 import { routeReload } from "./reload-route";
 import { runBoxCommand } from "./box-command";
@@ -261,6 +261,8 @@ export interface GatewayHandle {
   /** Test seam: how this gateway delivers promise checks (phase E). */
   __promises?: PromiseTransport;
   __wake?: WakeTransport;
+  /** Test seam: how this gateway delivers a channel compaction. */
+  __compact?: CompactTransport;
   /** TEST SEAM: the mono process's voice call registry. */
   __voiceCalls?: VoiceCalls;
   /** TEST/SIM SEAM ONLY. Drive the natural-language connect path (what the
@@ -5942,6 +5944,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     __resolveMcp: (sessionId: string) => mcpResolver(sessionId),
     __promises: backgroundSlack.promises!,
     __wake: backgroundSlack.wake!,
+    __compact: backgroundSlack.compact!,
     __voiceCalls: voiceCalls,
     __brainGate: async (sessionId: string) => {
       const route = routes.get(sessionId);

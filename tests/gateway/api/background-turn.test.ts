@@ -28,7 +28,7 @@ const claims = (over: Partial<JobClaims> = {}): JobClaims =>
 
 const body = async (r: Response) => ({ status: r.status, json: (await r.json()) as any });
 
-async function openRun(pass: "commitment" | "skill-check" | "heartbeat-turn" = "commitment"): Promise<string> {
+async function openRun(pass: "commitment" | "skill-check" | "heartbeat-turn" | "channel-compact" = "commitment"): Promise<string> {
   const r = await startSkillCheck({ personaId: "default", model: MODEL, scope: "agent", pass }, deps);
   if (!r.ok) throw new Error("run did not open");
   return r.runId;
@@ -79,6 +79,19 @@ describe("background turn finish", () => {
     const r = await body(await handleTurnRun("finish", { runId, outcome: "ok", usage: { [MODEL]: M(1_000, 100) } }, claims({ bgRun: runId }), deps));
     expect(r).toEqual({ status: 200, json: { ok: true } });
     expect(await Runs.get(runId)).toMatchObject({ outcome: "ok", pass: "heartbeat-turn" });
+  });
+
+  test("a compaction run finishes under its own pass, from a token with a bgRun and no wake, and settles its channel", async () => {
+    const ChannelWake = await import("../../../src/db/channel-wake-state");
+    await db.run("DELETE FROM channel_wake_state");
+    const runId = await openRun("channel-compact");
+    expect(await ChannelWake.noteCompactStart("U0AGENT", "C0TEAM", runId, NOW.getTime())).toBe(true);
+    const r = await body(await handleTurnRun("finish", { runId, outcome: "ok", usage: { [MODEL]: M(10_000, 500) } }, claims({ bgRun: runId }), deps));
+    expect(r).toEqual({ status: 200, json: { ok: true } });
+    expect(await Runs.get(runId)).toMatchObject({ outcome: "ok", pass: "channel-compact" });
+    const st = await ChannelWake.get("U0AGENT", "C0TEAM");
+    expect(st).toMatchObject({ compactions: 1, compactRunId: null });
+    expect(st!.compactCostUsd).toBeCloseTo(0.015, 9);
   });
 
   test("a skill-check run cannot be finished through this route", async () => {

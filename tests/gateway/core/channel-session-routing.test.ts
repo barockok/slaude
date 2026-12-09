@@ -795,6 +795,120 @@ describe("channel session routing", () => {
       expect(g.bindings.at(-1)!.inboundRef).toBe(m);
     });
 
+    describe("a compaction on the channel session", () => {
+      const COMPACT = { teamId: "T", channelId: "C1", threadTs: "channel:C1", personaId: "default", agentId: "U0AGENT" };
+      const crun = { runId: "run-compact", agentId: "U0AGENT" };
+      const input = "/compact keep the open questions";
+
+      function makeCompactGw() {
+        const g = makeWakeGw();
+        const opts: any[] = [];
+        g.agent.sendMessage = async (id: string, text: string, o?: any) => void (g.sends.push({ id, text, ...(o?.wake ? { wake: o.wake } : {}) }), opts.push(o ?? {}));
+        return { ...g, opts };
+      }
+
+      it("is one input in the channel's session with the run, no wake caps, nothing posted and no reaction", async () => {
+        const g = makeCompactGw();
+        await g.h.__compact!.dispatch(COMPACT, input, crun);
+        const s = await channelSession();
+        expect(s.working_dir).toContain("/proactive/channels/C1");
+        await tick();
+        expect(g.sends).toHaveLength(1);
+        expect(g.sends[0]).toEqual({ id: s.id, text: input });
+        expect(g.opts[0]!.wake).toBeUndefined();
+        expect(g.opts[0]!.backgroundRun.runId).toBe("run-compact");
+        expect(g.guard(s.id)).toBeNull();
+        turnStart(g, s.id);
+        g.agent.emit("event", { type: "compacting", sessionId: s.id, trigger: "manual" } as any);
+        g.agent.emit("event", { type: "compacted", sessionId: s.id, trigger: "manual", preTokens: 9000, postTokens: 800 } as any);
+        done(g, s.id);
+        await tick();
+        expect(g.posts).toHaveLength(0);
+        expect(g.reacts).toHaveLength(0);
+        expect(await g.h.__compact!.busy(COMPACT)).toBe(false);
+      });
+
+      it("does not start while a person's turn runs", async () => {
+        const g = makeCompactGw();
+        const m = nextTs();
+        await g.emit("message", rootArgs(g as any, `<@${BOT}> work`, { ts: m }));
+        g.agent.turnRunning = () => true;
+        expect(await g.h.__compact!.busy(COMPACT)).toBe(true);
+        await expect(g.h.__compact!.dispatch(COMPACT, input, crun)).rejects.toThrow(/running/);
+        expect(g.bindings.at(-1)!.inboundRef).toBe(m);
+      });
+
+      it("holds the route for its own limit, not the wake's wall clock plus a margin", async () => {
+        process.env.SLAUDE_CHANNEL_COMPACT_MAX_MINUTES = "3";
+        const timers: number[] = [];
+        const real = globalThis.setTimeout;
+        const spy = spyOn(globalThis, "setTimeout").mockImplementation(((fn: any, ms?: number, ...a: any[]) => (timers.push(Number(ms)), real(fn, ms, ...a))) as any);
+        try {
+          const g = makeCompactGw();
+          await g.h.__compact!.dispatch(COMPACT, input, crun);
+          expect(timers).toContain(3 * 60_000);
+          const id = (await channelSession()).id;
+          done(g, id);
+        } finally {
+          spy.mockRestore();
+          delete process.env.SLAUDE_CHANNEL_COMPACT_MAX_MINUTES;
+        }
+      });
+
+      it("can follow a wake once the wake ends", async () => {
+        const g = makeCompactGw();
+        await g.h.__wake!.dispatch(WAKE, "<wake/>", run, caps);
+        const id = (await channelSession()).id;
+        turnStart(g, id);
+        done(g, id);
+        await tick();
+        await g.h.__compact!.dispatch(COMPACT, input, crun);
+        expect(g.sends.at(-1)!.text).toBe(input);
+      });
+
+      it("a person's message during the compaction waits, then gets its own route", async () => {
+        const g = makeCompactGw();
+        await g.h.__compact!.dispatch(COMPACT, input, crun);
+        const id = (await channelSession()).id;
+        const ref = g.bindings.at(-1)!.inboundRef;
+        const m = nextTs();
+        await g.emit("message", rootArgs(g as any, `<@${BOT}> are you there`, { ts: m }));
+        await tick();
+        expect(g.sends.at(-1)!.text).toContain("are you there");
+        expect(g.bindings.at(-1)!.inboundRef).toBe(ref);
+        expect(g.guard(id)).toBeNull();
+        expect(g.reacts.some((r) => r.timestamp === m && r.name === "eyes")).toBe(true);
+        turnStart(g, id);
+        done(g, id); // the compaction
+        await tick();
+        expect(g.bindings.at(-1)!.inboundRef).toBe(m);
+        expect(g.bindings.at(-1)!.userId).toBe(SENDER);
+        expect(g.guard(id)).toBe(MUST_REPLY_INSTRUCTION);
+        // Nothing was posted by the compaction itself.
+        expect(g.posts).toHaveLength(0);
+      });
+
+      it("a person's /compact during the run is told it is busy, not merged", async () => {
+        const g = makeCompactGw();
+        await g.h.__compact!.dispatch(COMPACT, input, crun);
+        await g.emit("message", rootArgs(g as any, `<@${BOT}> /compact`, { user: SENDER }));
+        await tick();
+        expect(g.sends.filter((x) => x.text === "/compact")).toHaveLength(0);
+      });
+
+      it("a failed compaction says nothing in Slack and releases the route", async () => {
+        const g = makeCompactGw();
+        await g.h.__compact!.dispatch(COMPACT, input, crun);
+        const id = (await channelSession()).id;
+        g.agent.emit("event", { type: "error", sessionId: id, error: "boom", code: "TURN_FAILED" } as any);
+        await tick();
+        expect(g.posts).toHaveLength(0);
+        const m = nextTs();
+        await g.emit("message", rootArgs(g as any, `<@${BOT}> hi`, { ts: m }));
+        expect(g.bindings.at(-1)!.inboundRef).toBe(m);
+      });
+    });
+
     it("a mention held before its dispatch counts as running: the wake does not take its route", async () => {
       const g = makeWakeGw();
       let release!: (v: any[]) => void;
