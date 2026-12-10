@@ -67,6 +67,14 @@ describe("outbound coverage", () => {
     expect(bad).toEqual([]);
   });
 
+  // reactions.add is not in SLACK_WRITE (a reaction carries no text), so the identity reaction, the one the runtime
+  // adds to the agent's own message, is pinned here: it must stay a single line in identity-mark.ts, marked runtime-ui.
+  it("the identity reaction is the runtime's own mark and is classified on its line", async () => {
+    const lines = (await Bun.file("src/gateway/slack/identity-mark.ts").text()).split("\n").filter((l) => !comment(l) && /\.reactions\.add\(/.test(l));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/\/\/ runtime-ui: identity reaction\b/);
+  });
+
   it("the generic reason that hid public notices is gone", async () => {
     const hits = (await writes()).filter((w) => w.text.includes("runtime-ui: gateway notice, card or command reply")).map((w) => `${w.file}:${w.line}`);
     expect(hits).toEqual([]);

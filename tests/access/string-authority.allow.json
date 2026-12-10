@@ -1176,11 +1176,11 @@
     "reason": "compares a user record id with the all-readers marker of a tombstone row, a revoke key and not an access decision between two people"
   },
   {
-    "file": "src/gateway/slack/identity-footnote.ts",
+    "file": "src/gateway/slack/identity-mark.ts",
     "pattern": "locked_user",
     "lines": [
-      "return identityFootnote(lock?.locked_user ?? null, mode);"
+      "return make(lock?.locked_user ?? null);"
     ],
-    "reason": "reads the lock owner only to show it in the identity footnote; no decision is made from it"
+    "reason": "reads the lock owner only to pick the identity mark (the footnote's mention, or the lock reaction); no decision is made from it"
   }
 ]

@@ -10,7 +10,7 @@ import {
 import type { WebClient } from "@slack/web-api";
 import type { TurnOrigin, TurnSender } from "../../knowledge/gated-dispatch";
 import { deliver, type DeliverMeta, type Delivered, type OutboundKind, type OutboundOptions } from "./outbound";
-import { agentMessage } from "./identity-footnote";
+import { agentMessage, markPosted } from "./identity-mark";
 import { env } from "../../config/env";
 import { effectiveSoulForChannel } from "../../soul/extract";
 import { messageBot, messageToText } from "./message-text";
@@ -147,15 +147,21 @@ export const slackHandlers = {
   async reply(ctx: SlackContext, { text }: { text: string }): Promise<ToolResult> {
     try {
       const opts = outOpts(ctx, "reply");
-      const update = async (ts: string, t: string, m?: DeliverMeta) => void (await ctx.client.chat.update({ channel: ctx.channel, ts, ...(await agentMessage(t, { kind: m?.notice ? null : "reply", sentThread: sentOf(ctx), lockThread: opts.thread, update: true })) })); // outbound: legacy slack tool, through deliver()
+      const update = async (ts: string, t: string, m?: DeliverMeta) => {
+        const am = await agentMessage(t, { kind: m?.notice ? null : "reply", sentThread: sentOf(ctx), lockThread: opts.thread, update: true });
+        await ctx.client.chat.update({ channel: ctx.channel, ts, ...am.message }); // outbound: legacy slack tool, through deliver()
+        markPosted(ctx.client, am.mark, ctx.channel, ts);
+      };
       const r = await deliver(text, opts, {
         post: async (t, m) => {
+          const am = await agentMessage(t, { kind: m?.notice ? null : "reply", sentThread: sentOf(ctx), lockThread: opts.thread });
           const p = await ctx.client.chat.postMessage({ // outbound: legacy slack tool, through deliver()
             channel: ctx.channel,
             thread_ts: ctx.postTarget === "channel" ? undefined : ctx.threadTs,
-            ...(await agentMessage(t, { kind: m?.notice ? null : "reply", sentThread: sentOf(ctx), lockThread: opts.thread })),
+            ...am.message,
             mrkdwn: true,
           });
+          markPosted(ctx.client, am.mark, ctx.channel, String(p.ts));
           return String(p.ts);
         },
         edit: update,
@@ -171,7 +177,9 @@ export const slackHandlers = {
     try {
       const opts = outOpts(ctx, "edit");
       const write = async (t: string, m?: DeliverMeta) => {
-        await ctx.client.chat.update({ channel: ctx.channel, ts, ...(await agentMessage(t, { kind: m?.notice ? null : "edit", sentThread: sentOf(ctx), lockThread: opts.thread, update: true })) }); // outbound: legacy slack tool, through deliver()
+        const am = await agentMessage(t, { kind: m?.notice ? null : "edit", sentThread: sentOf(ctx), lockThread: opts.thread, update: true });
+        await ctx.client.chat.update({ channel: ctx.channel, ts, ...am.message }); // outbound: legacy slack tool, through deliver()
+        markPosted(ctx.client, am.mark, ctx.channel, ts);
         return ts;
       };
       const r = await deliver(text, { ...opts, ref: ts }, { post: write, edit: async (_ref, t, m) => void (await write(t, m)) });
@@ -394,15 +402,21 @@ export const slackHandlers = {
       }
       const replyOpts = thread_ts ? (broadcast ? { thread_ts, reply_broadcast: true as const } : { thread_ts }) : {};
       let where = channel;
-      // The footnote names the session's own thread lock (the identity the tools ran under), not the destination's.
+      // The mark names the session's own thread lock (the identity the tools ran under), not the destination's.
       const opts = { ...outOpts(ctx, "post_message", channel), destThread: thread_ts ?? null };
       const r = await deliver(text, opts, {
         post: async (t, m) => {
-          const p = await ctx.client.chat.postMessage({ channel, ...(await agentMessage(t, { kind: m?.notice ? null : "post_message", sentThread: thread_ts, lockThread: opts.thread })), mrkdwn: true, ...replyOpts }); // outbound: legacy slack tool, through deliver()
+          const am = await agentMessage(t, { kind: m?.notice ? null : "post_message", sentThread: thread_ts, lockThread: opts.thread });
+          const p = await ctx.client.chat.postMessage({ channel, ...am.message, mrkdwn: true, ...replyOpts }); // outbound: legacy slack tool, through deliver()
           where = String(p.channel ?? channel);
+          markPosted(ctx.client, am.mark, where, String(p.ts));
           return String(p.ts);
         },
-        edit: async (ts, t, m) => void (await ctx.client.chat.update({ channel: where, ts, ...(await agentMessage(t, { kind: m?.notice ? null : "post_message", sentThread: thread_ts, lockThread: opts.thread, update: true })) })), // outbound: legacy slack tool, through deliver()
+        edit: async (ts, t, m) => {
+          const am = await agentMessage(t, { kind: m?.notice ? null : "post_message", sentThread: thread_ts, lockThread: opts.thread, update: true });
+          await ctx.client.chat.update({ channel: where, ts, ...am.message }); // outbound: legacy slack tool, through deliver()
+          markPosted(ctx.client, am.mark, where, ts);
+        },
       });
       return result(r, (ts) => `posted channel=${where} ts=${ts}`);
     } catch (e: any) {
