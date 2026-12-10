@@ -357,6 +357,8 @@ export const m = {
   boundaryCheckTotal: metrics.counter("slaude_boundary_check_total", "In-row boundary parity checks, labeled by site and outcome (match|both_none|null_row|unresolved|mismatch|locator_mismatch|unverified)."),
   pgGateWaiting: metrics.gauge("slaude_pg_gate_waiting", "Statements, transactions and advisory-lock reservations waiting in this process for a Postgres pool permit (sustained non-zero means the pool is saturated or wedged)."),
   pgGateSlowTotal: metrics.counter("slaude_pg_gate_slow_total", "Times a statement waited more than the slow threshold for a Postgres pool permit, and acquire timeouts (label outcome: slow|timeout)."),
+  learningChangesTotal: metrics.counter("slaude_learning_changes_total", "What finished learning runs changed, labeled by agent, pass and kind (skill_new|skill_updated|skill_retired|page_saved|lesson_added|lesson_changed|none). A run that changed nothing counts once as none."),
+  nightlyReviewCutShortTotal: metrics.counter("slaude_nightly_review_cut_short_total", "Nightly review runs that saw less than the full day (turns left out of an over-long transcript, or a thread cut at the brain's timeline limit), labeled by agent."),
   backgroundRunsTotal: metrics.counter("slaude_background_runs_total", "Background learning pass runs, labeled by agent, pass and outcome (ok|skipped-budget|stopped-budget|error)."),
   storageFlushTotal: metrics.counter("slaude_storage_flush_total", "Session filesystem flushes to the remote store, labeled by result (ok|error|fenced)."),
   storageFlushDuration: metrics.histogram("slaude_storage_flush_duration_seconds", "Time to commit one session manifest.", [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60]),
