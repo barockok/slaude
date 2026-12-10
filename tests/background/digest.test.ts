@@ -61,6 +61,7 @@ const run = (day: string, pass: string, costUsd: number, outcome: RunOutcome | n
   outcome,
   day,
   unpricedModel: null,
+  changes: null,
 });
 
 const proposal = (over: Partial<Proposals.Proposal>): Proposals.Proposal => ({
