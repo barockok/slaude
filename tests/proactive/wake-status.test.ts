@@ -93,6 +93,46 @@ describe("/heartbeat status", () => {
       expect(t).toContain("<#CTWO>: no wake yet\n");
     });
   });
+  describe("learning", () => {
+    async function lrun(pass: string, cost: number, outcome: Runs.RunOutcome, changes?: Runs.BackgroundRun["changes"], startedAt = NOW.getTime() - 3_600_000) {
+      const id = await Runs.start({ agentId: "A1", pass, scope: "agent", day: "2026-10-26", startedAt });
+      await Runs.finish(id, { tokens: T, costUsd: cost, outcome, ...(changes ? { changes } : {}) });
+    }
+    test("nothing ran: no section; the existing lines are unchanged", async () => {
+      const t = await status();
+      expect(t).not.toContain("Learning");
+      expect(t.split("\n")[0]).toBe("*Recurring checks*");
+    });
+    test("skill checks, nightly review and lessons upkeep from the ledger", async () => {
+      for (let i = 0; i < 20; i++) await lrun("skill-check", 0.09, "ok", { skills: [] });
+      await lrun("skill-check", 0.1, "ok", { skills: [{ name: "jira-triage", from: 3, to: 4 }] });
+      await lrun("skill-check", 0.1, "ok", { skills: [{ name: "ngmis-query", from: null, to: 1 }, { name: "jira-triage", from: 4, to: 5 }] });
+      await lrun("nightly-review", 0.5, "ok", { pages: 4, reviewed: 1, cutShort: 1 });
+      await lrun("nightly-review", 0.5, "ok", { pages: 10, reviewed: 1, cutShort: 0 });
+      await lrun("nightly-review", 0.5, "skipped-budget");
+      await lrun("lessons-upkeep", 0.02, "ok", { lessonsAdded: 1, lessonsChanged: 0 });
+      const t = await status();
+      expect(t).toContain("*Learning* (last day): 22 skill checks, 2 skills changed (jira-triage v5, ngmis-query new), $2.00\n");
+      expect(t).toContain("\nNightly review: 2 people and places, 14 pages saved, 1 cut short, $1.00");
+      expect(t).toContain("\nLessons upkeep: 1 added, $0.02");
+      expect(t).not.toContain("Quiet moments");
+    });
+    test("a day with checks that changed nothing says so; runs older than a day, failures and refusals are handled", async () => {
+      await lrun("skill-check", 0.1, "ok", { skills: [] });
+      await lrun("skill-check", 0.1, "error");
+      await lrun("skill-check", 0.1, "ok", { skills: [{ name: "old", from: null, to: 1 }] }, NOW.getTime() - 2 * 86_400_000);
+      await lrun("lessons-upkeep", 0.02, "ok", { lessonsAdded: 0, lessonsChanged: 0 });
+      const t = await status();
+      expect(t).toContain("*Learning* (last day): 2 skill checks, no skills changed, 1 failed, $0.20");
+      expect(t).toContain("Lessons upkeep: no lesson changes, $0.02");
+    });
+    test("a long list is capped, and a name cannot inject markup", async () => {
+      await lrun("skill-check", 0.1, "ok", { skills: Array.from({ length: 7 }, (_, i) => ({ name: i === 0 ? "x<!channel>*b*" : `s${i}`, from: null, to: 1 })) });
+      const t = await status();
+      expect(t).toContain("7 skills changed (x__channel__b_ new, s1 new, s2 new, s3 new, s4 new and 2 more)");
+      expect(t).not.toContain("<!channel>");
+    });
+  });
   describe("channel compaction", () => {
     afterEach(() => delete process.env.SLAUDE_CHANNEL_COMPACT);
     test("off: no session line and no compaction line", async () => {

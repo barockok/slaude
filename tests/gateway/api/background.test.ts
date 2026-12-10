@@ -6,6 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { db } from "../../../src/db/schema";
+import * as SkillVersions from "../../../src/db/skill-versions";
 import * as Runs from "../../../src/db/background-runs";
 import * as Sessions from "../../../src/db/sessions";
 import { handleSkillCheck, handleSkillUsage } from "../../../src/gateway/api/background";
@@ -146,6 +147,15 @@ describe("finish", () => {
     expect(run.tokens).toEqual(M(1000, 100));
     // 1000 × 1/1e6 + 100 × 10/1e6
     expect(run.costUsd).toBeCloseTo(0.002, 9);
+  });
+
+  test("the skills a node's check wrote are read from the version log and kept on the run", async () => {
+    const { s, runId } = await open();
+    await db.run("DELETE FROM skill_versions");
+    await SkillVersions.insert({ scope: "global", slug: "jira-triage", version: 1, contentHash: "h1", skillMd: "x", skillMdTruncated: false, fileCount: 1, totalBytes: 1, capturedAt: Date.now() + 60_000, origin: "agent" });
+    const r = await body(await handleSkillCheck("finish", { runId, outcome: "ok", usage: {}, skills: ["jira-triage", "not-versioned"] }, claims(s), deps()));
+    expect(r.status).toBe(200);
+    expect((await Runs.get(runId))!.changes).toEqual({ skills: [{ name: "jira-triage", from: null, to: 1 }] });
   });
 
   test("a node-supplied cost is refused (400)", async () => {

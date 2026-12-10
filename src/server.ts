@@ -24,6 +24,7 @@ import { brainMode } from "./knowledge/brain-config";
 import * as SoulOverrides from "./db/soul-overrides";
 import { flushAudits } from "./audit/emit";
 import { initBuildInfo } from "./build-info";
+import { initLifecycle, noteSignal } from "./lifecycle";
 import { bootProviderSecretResolver } from "./gateway/core/provider-secrets";
 import { setProviderSecretResolver } from "./gateway/api/tenants";
 
@@ -86,6 +87,8 @@ async function main() {
   console.log(
     `[build] version ${build.version}${build.bundle ? ` bundle ${build.bundle.slice(0, 19)} verified=${build.bundle_verified}` : " (no bundle)"}`,
   );
+  // How the previous process ended, and (from here) how this one does.
+  initLifecycle({ version: build.version, role: env.role() });
   if (registry.isMultiPersonaMode()) {
     console.log(`[persona] multi-persona mode: ${registry.list().map((p) => p.name).join(", ")}`);
   }
@@ -186,7 +189,9 @@ async function main() {
     console.log("[slaude] reaper leader loop contending");
   }
 
-  const shutdown = async () => {
+  const shutdown = async (signal: string) => {
+    // First thing, synchronous and never throwing: the next boot reads it.
+    noteSignal(signal, "[slaude]");
     console.log("[slaude] shutting down");
     stopRegistryRevalidation?.();
     health?.stop();
@@ -201,8 +206,8 @@ async function main() {
     await closeBrain().catch((e) => console.error("[slaude] brain close failed:", e));
     process.exit(0);
   };
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", () => void shutdown("SIGINT"));
+  process.on("SIGTERM", () => void shutdown("SIGTERM"));
 }
 
 main().catch((err) => {

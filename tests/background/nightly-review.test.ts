@@ -312,6 +312,23 @@ describe("runNightlyReview", () => {
     expect(seen[0]!.prompt).toContain("NEWEST");
     expect(seen[0]!.prompt).not.toContain("OLDEST");
     expect(warnSpy.mock.calls.map((c: unknown[]) => String(c[0])).join("\n")).toContain("oldest turn(s) are left out");
+    // The ledger row says it saw less than the whole day.
+    const [run] = await Runs.listBetween(AGENT, "2026-10-26", "2026-10-26");
+    expect(run!.changes).toMatchObject({ reviewed: 1, cutShort: 1 });
+  });
+
+  test("a day read in full is reviewed and not cut short; a timeline at the limit is", async () => {
+    const brain = fakeBrain();
+    const s = await session("default", "T0TEAM", "C0BUSY", "6.1", Date.parse("2026-10-25T12:00:00Z"));
+    thread(brain, AGENT_SRC, s, [row(1, "2026-10-25T08:00:00Z", "U0CAROL", "hello")]);
+    const first = harness(brain);
+    await runNightlyReview({ ...group, slot: SLOT }, first.deps);
+    expect((await Runs.listBetween(AGENT, "2026-10-26", "2026-10-26")).map((r) => r.changes)).toEqual([expect.objectContaining({ reviewed: 1, cutShort: 0 })]);
+    const busy = fakeBrain();
+    const b = await session("default", "T0TEAM", "C0BUSY2", "6.2", Date.parse("2026-10-25T12:00:00Z"));
+    thread(busy, AGENT_SRC, b, Array.from({ length: 100 }, (_, i) => row(i + 1, "2026-10-25T10:00:00Z", "U0CAROL", `turn ${i}`)));
+    expect((await collectDay(group, "2026-10-25", harness(busy).deps)).agentCeiling).toBe(true);
+    expect((await collectDay(group, "2026-10-25", first.deps)).agentCeiling).toBeUndefined();
   });
 
   test("shutdown mid-review: the pass in flight stops after its turn, the rest are not run and are named", async () => {

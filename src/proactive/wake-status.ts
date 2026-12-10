@@ -7,6 +7,7 @@ import { localDay, PROACTIVE_PASSES, type BudgetConfig } from "../background/bud
 import * as Runs from "../db/background-runs";
 import * as ChannelWake from "../db/channel-wake-state";
 import { env } from "../config/env";
+import { safeName } from "../background/changes";
 import { estimateTokens } from "./channel-compact";
 import { channelWakeScope } from "./channel-wake";
 import { channelSessionWakes, wakesSwitchedOff } from "../soul/proactive";
@@ -23,6 +24,62 @@ function cacheShare(runs: Runs.BackgroundRun[], channel: string, nowMs: number):
   const total = mine.reduce((n, r) => n + r.tokens.input + r.tokens.cache_read + r.tokens.cache_write, 0);
   if (total <= 0) return "";
   return `; last day the cache served ${Math.round((100 * read) / total)}% of ${total.toLocaleString("en-US")} input tokens in wakes and compactions`;
+}
+
+const MAX_SKILL_NAMES = 5;
+const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * The Learning section: what the last day's learning runs changed, from the ledger (the rows' stored change records,
+ * so a restart loses nothing). A pass with no finished run in the window shows nothing; a run the budget refused did
+ * not run and is not counted. Names are neutralised (safeName) so a skill name cannot inject Slack markup.
+ */
+export function learningLines(runs: Runs.BackgroundRun[], nowMs: number): string[] {
+  const done = (pass: string) => runs.filter((r) => r.pass === pass && r.outcome && r.outcome !== "skipped-budget" && r.startedAt >= nowMs - DAY_MS);
+  const cost = (rs: Runs.BackgroundRun[]) => usd(rs.reduce((n, r) => n + r.costUsd, 0));
+  const failed = (rs: Runs.BackgroundRun[]) => {
+    const n = rs.filter((r) => r.outcome === "error").length;
+    return n > 0 ? `, ${n} failed` : "";
+  };
+  const sum = (rs: Runs.BackgroundRun[], f: (c: NonNullable<Runs.BackgroundRun["changes"]>) => number | undefined) => rs.reduce((n, r) => n + (r.changes ? (f(r.changes) ?? 0) : 0), 0);
+  const lines: string[] = [];
+  let head = "*Learning* (last day)";
+
+  const checks = done("skill-check");
+  if (checks.length > 0) {
+    // One entry per skill: the newest version a check left, "new" when a check created it.
+    const bySkill = new Map<string, { to: number; created: boolean }>();
+    for (const r of checks) {
+      for (const c of r.changes?.skills ?? []) {
+        const name = safeName(c.name);
+        const prev = bySkill.get(name);
+        bySkill.set(name, { to: Math.max(prev?.to ?? 0, c.to), created: (prev?.created ?? false) || c.from === null });
+      }
+    }
+    const names = [...bySkill].map(([name, v]) => `${name} ${v.created ? "new" : `v${v.to}`}`);
+    const shown = names.slice(0, MAX_SKILL_NAMES).join(", ") + (names.length > MAX_SKILL_NAMES ? ` and ${names.length - MAX_SKILL_NAMES} more` : "");
+    const changed = names.length === 0 ? "no skills changed" : `${plural(names.length, "skill")} changed (${shown})`;
+    head += `: ${plural(checks.length, "skill check")}, ${changed}${failed(checks)}, ${cost(checks)}`;
+  }
+  lines.push(head);
+
+  const nightly = done("nightly-review");
+  if (nightly.length > 0) {
+    const cut = sum(nightly, (c) => c.cutShort);
+    lines.push(`Nightly review: ${plural(sum(nightly, (c) => c.reviewed) || nightly.length, "person or place", "people and places")}, ${plural(sum(nightly, (c) => c.pages), "page")} saved, ${cut} cut short${failed(nightly)}, ${cost(nightly)}`);
+  }
+  const lessons = done("lessons-upkeep");
+  if (lessons.length > 0) {
+    const added = sum(lessons, (c) => c.lessonsAdded);
+    const changed = sum(lessons, (c) => c.lessonsChanged);
+    const what = [added > 0 ? `${added} added` : "", changed > 0 ? `${changed} changed` : ""].filter(Boolean).join(", ") || "no lesson changes";
+    lines.push(`Lessons upkeep: ${what}${failed(lessons)}, ${cost(lessons)}`);
+  }
+  const quiet = done("quiet-moment");
+  if (quiet.length > 0) lines.push(`Quiet moments: ${plural(sum(quiet, (c) => c.pages), "summary", "summaries")} saved${failed(quiet)}, ${cost(quiet)}`);
+  const review = done("skill-review");
+  if (review.length > 0) lines.push(`Skill review: ${sum(review, (c) => c.retired?.length)} retired${failed(review)}, ${cost(review)}`);
+  return lines.length === 1 && head === "*Learning* (last day)" ? [] : lines;
 }
 
 export async function wakeStatusText(a: { personaId: string; agentId: string; managerId: string | null; budget: BudgetConfig; now: Date }): Promise<string> {
@@ -70,5 +127,6 @@ export async function wakeStatusText(a: { personaId: string; agentId: string; ma
     const failed = compactions.filter((r) => r.outcome !== "ok").length;
     lines.push(`Last 7 days: ${compactions.length} compactions, median ${usd(costs[Math.floor(costs.length / 2)]!)}, highest ${usd(costs[costs.length - 1]!)}, ${failed} failed`);
   }
+  lines.push(...learningLines(runs, a.now.getTime()));
   return lines.join("\n");
 }

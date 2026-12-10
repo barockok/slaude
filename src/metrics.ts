@@ -197,6 +197,7 @@ export const metrics = new Registry(parseLabels(process.env.SLAUDE_METRICS_LABEL
 // Pre-declared metric handles so callers don't have to remember names.
 export const m = {
   buildInfo: metrics.gauge("slaude_build_info", "Build identity of this process: always 1, the labels carry version, bundle and lock (12 hex characters or none)."),
+  processStartTimeSeconds: metrics.gauge("process_start_time_seconds", "Start time of this process in Unix seconds (a change between scrapes is a restart)."),
   sessionsLive: metrics.gauge("slaude_sessions_live", "Number of live SDK sessions in this process."),
   decisionRequestsTotal: metrics.counter("slaude_decision_requests_total", "Decision-adapter requests, labeled by adapter and outcome (ok|timeout|error)."),
   gateDecisionsTotal: metrics.counter("slaude_gate_decisions_total", "Decision-gate decisions, labeled by action (run|record|record_doubt|drop), source (adapter|rules) and mode (shadow|on)."),
@@ -356,6 +357,8 @@ export const m = {
   boundaryCheckTotal: metrics.counter("slaude_boundary_check_total", "In-row boundary parity checks, labeled by site and outcome (match|both_none|null_row|unresolved|mismatch|locator_mismatch|unverified)."),
   pgGateWaiting: metrics.gauge("slaude_pg_gate_waiting", "Statements, transactions and advisory-lock reservations waiting in this process for a Postgres pool permit (sustained non-zero means the pool is saturated or wedged)."),
   pgGateSlowTotal: metrics.counter("slaude_pg_gate_slow_total", "Times a statement waited more than the slow threshold for a Postgres pool permit, and acquire timeouts (label outcome: slow|timeout)."),
+  learningChangesTotal: metrics.counter("slaude_learning_changes_total", "What finished learning runs changed, labeled by agent, pass and kind (skill_new|skill_updated|skill_retired|page_saved|lesson_added|lesson_changed|none). A run that changed nothing counts once as none."),
+  nightlyReviewCutShortTotal: metrics.counter("slaude_nightly_review_cut_short_total", "Nightly review runs that saw less than the full day (turns left out of an over-long transcript, or a thread cut at the brain's timeline limit), labeled by agent."),
   backgroundRunsTotal: metrics.counter("slaude_background_runs_total", "Background learning pass runs, labeled by agent, pass and outcome (ok|skipped-budget|stopped-budget|error)."),
   storageFlushTotal: metrics.counter("slaude_storage_flush_total", "Session filesystem flushes to the remote store, labeled by result (ok|error|fenced)."),
   storageFlushDuration: metrics.histogram("slaude_storage_flush_duration_seconds", "Time to commit one session manifest.", [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60]),
@@ -370,3 +373,6 @@ export const m = {
   storageSelfcheckOk: metrics.gauge("slaude_storage_selfcheck_ok", "1 when the last startup self-check of the object store passed, 0 when it failed."),
   skillsInvalidationLag: metrics.histogram("slaude_skills_invalidation_lag_seconds", "Time from a write_skill commit to this node's refreshed skill cache.", [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30]),
 };
+
+// Set once at load, so every role that serves this registry reports it.
+m.processStartTimeSeconds.set(Math.floor(Date.now() / 1000 - process.uptime()));

@@ -69,6 +69,8 @@ export interface PassToolContext {
   now: () => Date;
   /** Told each queued proposal's id (the runner delivers a person's after the pass). */
   onProposed?: (id: string) => void;
+  /** Told each page a memoize call saved, right after its write (the run's change record). */
+  onSaved?: (slug: string, source: string) => void;
   /** Told the pages a memoize call wrote, after the writes (the commitment index). A failure is logged, never returned. */
   onWritten?: (pages: Array<{ slug: string; content: string; source: string }>) => Promise<void> | void;
 }
@@ -312,6 +314,7 @@ export const passHandlers = {
         for (const c of mine) {
           await ctx.call("put_page", { slug: c.slug, content: c.content }, only(ctx, source));
           written.push({ slug: c.slug, source });
+          ctx.onSaved?.(c.slug, source);
         }
         // A page written again is current again.
         for (const c of mine) if (tagged.has(c.slug)) await ctx.call("remove_tag", { slug: c.slug, tag: SUPERSEDED_TAG }, only(ctx, source));

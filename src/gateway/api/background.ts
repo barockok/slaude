@@ -52,6 +52,8 @@ const finishBody = z
     outcome: z.enum(["ok", "error"]),
     // "" = the run's own model (a turn whose result named none).
     usage: z.record(z.string().max(200), tokens).refine((u) => Object.keys(u).length <= 16, "at most 16 models"),
+    // A skill check only: the slugs the turn wrote with write_skill. The gateway reads what changed from its version log.
+    skills: z.array(z.string().min(1).max(100)).max(50).optional(),
   })
   .strict();
 
@@ -114,7 +116,7 @@ export async function handleSkillCheck(op: string, body: unknown, claims: JobCla
     }
     const b = finishBody.parse(body);
     const agentId = await backgroundAgentId(personaOf(claims));
-    const r = await finishSkillCheck({ runId: b.runId, agentId, usage: b.usage, outcome: b.outcome }, deps);
+    const r = await finishSkillCheck({ runId: b.runId, agentId, usage: b.usage, outcome: b.outcome, ...(b.skills && b.skills.length > 0 ? { skills: { persona: personaOf(claims), slugs: b.skills } } : {}) }, deps);
     if (!r.ok) return json(409, { error: "no open skill-check run with this id for this agent" });
     return json(200, { ok: true });
   } catch (e) {

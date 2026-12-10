@@ -4,6 +4,8 @@ import * as Runs from "../../src/db/background-runs";
 import { TOOLS_SURVIVING_EMPTY_SET } from "../../src/agent/child-env";
 import { metrics } from "../../src/metrics";
 import { passPrompt, PROVISIONAL_OUTPUT_TOKENS, runPass, type PassSpec, type RunnerDeps } from "../../src/background/runner";
+import { agentSourceId } from "../../src/knowledge/scope";
+import { lessonDiff } from "../../src/background/runner";
 import { passToolId, READ_ONLY_PASS_TOOLS } from "../../src/background/pass-tools";
 import type { PriceTable } from "../../src/background/prices";
 import { fakeBrain } from "./fake-brain";
@@ -523,5 +525,50 @@ describe("runPass", () => {
       if (prev === undefined) delete process.env.SLAUDE_MODEL;
       else process.env.SLAUDE_MODEL = prev;
     }
+  });
+
+  test("the run's change record: what the pass reports and a no-change run, on the ledger row, the log and the counter", async () => {
+    const s = spec({ pass: "quiet-moment", report: () => ({ pages: 1, pageSlugs: ["conversations/x/summary"] }) });
+    const r = await runPass(s, deps(fakeQuery([assistant("m1"), result(TURN)]).query));
+    expect((await rowOf(s.agentId, r.runId)).changes).toEqual({ pages: 1, pageSlugs: ["conversations/x/summary"] });
+    expect(logSpy.mock.calls.map((c: unknown[]) => String(c[0]))).toContain(`[background] agent=${s.agentId} pass=quiet-moment outcome=ok cost=0.3000 skills_new=0 skills_updated=0 pages=1`);
+    expect(metrics.render()).toContain(`slaude_learning_changes_total{agent="${s.agentId}",kind="page_saved",pass="quiet-moment"} 1`);
+    const none = spec({ pass: "nightly-review" });
+    const r2 = await runPass(none, deps(fakeQuery([assistant("m1"), result(TURN)]).query));
+    expect((await rowOf(none.agentId, r2.runId)).changes).toEqual({ pages: 0, pageSlugs: [] });
+    expect(logSpy.mock.calls.map((c: unknown[]) => String(c[0]))).toContain(`[background] agent=${none.agentId} pass=nightly-review outcome=ok cost=0.3000 skills_new=0 skills_updated=0 pages=0 changed=none`);
+    expect(metrics.render()).toContain(`slaude_learning_changes_total{agent="${none.agentId}",kind="none",pass="nightly-review"} 1`);
+  });
+
+  test("a refused run reports nothing; a throwing report never fails the run", async () => {
+    const refused = spec();
+    await runPass(refused, deps(fakeQuery([]).query, 0));
+    expect(logSpy.mock.calls.some((c: unknown[]) => String(c[0]).includes(`agent=${refused.agentId} pass=nightly-review outcome=`))).toBe(false);
+    const bad = spec({ report: () => { throw new Error("boom"); } });
+    const r = await runPass(bad, deps(fakeQuery([assistant("m1"), result(TURN)]).query));
+    expect(r.outcome).toBe("ok");
+  });
+
+  test("lessons upkeep: the lessons page before and after becomes lessons added and changed", async () => {
+    const brain = fakeBrain();
+    const s = spec({ pass: "lessons-upkeep" });
+    const src = agentSourceId(s.agentId);
+    const page = (lines: string[]) => `---\ntype: lessons\n---\n${lines.join("\n")}`;
+    await brain.call("put_page", { slug: "self/lessons", content: page(["- 2026-10-01 a", "- 2026-10-02 b", "- 2026-10-03 c"]) }, { clientId: s.agentId, sourceId: src, allowedSources: [src] });
+    const query = (() =>
+      (async function* () {
+        await brain.call("put_page", { slug: "self/lessons", content: page(["- 2026-10-01 a", "- 2026-10-02 b2", "- 2026-10-26 d", "- 2026-10-26 e"]) }, { clientId: s.agentId, sourceId: src, allowedSources: [src] });
+        yield assistant("m1");
+        yield result(TURN);
+      })()) as unknown as RunnerDeps["query"];
+    const r = await runPass(s, { ...deps(query), brainCall: brain.call });
+    expect((await rowOf(s.agentId, r.runId)).changes).toMatchObject({ lessonsAdded: 1, lessonsChanged: 2, pages: 0 });
+  });
+
+  test("lessonDiff: a rewrite is a change, not an addition plus a drop", () => {
+    expect(lessonDiff(["a", "b"], ["a", "b"])).toEqual({ added: 0, changed: 0 });
+    expect(lessonDiff(["a", "b"], ["a", "c"])).toEqual({ added: 0, changed: 1 });
+    expect(lessonDiff(["a"], ["a", "c", "d"])).toEqual({ added: 2, changed: 0 });
+    expect(lessonDiff(["a", "b", "c"], ["a"])).toEqual({ added: 0, changed: 2 });
   });
 });

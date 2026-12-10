@@ -342,4 +342,14 @@ describe("slaude_pass server", () => {
     const { ctx } = agent();
     expect(createPassMcpServer(ctx, [], READ_ONLY_PASS_TOOLS).toolIds).toEqual(["read_pages", "list_pages", "search"].map(passToolId));
   });
+
+  test("onSaved is told each page right after its write, and not for a refused batch", async () => {
+    const { ctx } = agent();
+    const saved: string[] = [];
+    ctx.onSaved = (slug) => saved.push(slug);
+    expect((await passHandlers.memoize({ pages: [{ slug: "People/One", content: "x", type: "person-note" }, { slug: "topics/two", content: "y", type: "person-note" }] }, ctx)).isError).toBeUndefined();
+    expect(saved).toEqual(["people/one", "topics/two"]);
+    await passHandlers.memoize({ pages: [{ slug: "shared/x", content: "z", type: "team-fact" }] }, ctx);
+    expect(saved).toHaveLength(2);
+  });
 });

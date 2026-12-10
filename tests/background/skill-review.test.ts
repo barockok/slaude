@@ -152,6 +152,7 @@ describe("the weekly review", () => {
     expect(seen.map((s) => [s.pass, s.scope])).toEqual([["skill-review", { kind: "agent" }]]);
     expect(res!.outcome).toBe("ok");
     expect(res!.retired.map((r) => r.slug)).toEqual(["old-helper"]);
+    expect((await Runs.listBetween(AGENT, "2026-11-01", "2026-11-01")).at(-1)!.changes).toMatchObject({ retired: ["old-helper"] });
     // The listing: metadata only, provenance per the lock / seed / stamp, built-ins left out.
     expect(seenList.map((s) => [s.slug, s.provenance, s.uses, s.idle_days])).toEqual([
       ["busy", "agent", 1, 2],

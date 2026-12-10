@@ -204,7 +204,7 @@ jobs:
         # report does not list at all. Running their own tests here executes them on Postgres as well.
         env:
           SLAUDE_DB: pg
-        run: bun --config=bunfig.ci-shard.toml test --coverage --coverage-reporter=lcov --coverage-dir=coverage-pg tests/persona/run-sync-rollback.test.ts tests/gateway/deploy/api.test.ts tests/db/channel-wake-state.test.ts tests/proactive/compact-settle.test.ts tests/proactive/channel-compact-run.test.ts tests/agent/compact-run.test.ts tests/agent/skill-check-budget.test.ts tests/background/budget.test.ts tests/proactive/channel-input-metrics.test.ts tests/agent/channel-stable-prefix.test.ts tests/proactive/channel-compact-consider.test.ts
+        run: bun --config=bunfig.ci-shard.toml test --coverage --coverage-reporter=lcov --coverage-dir=coverage-pg tests/persona/run-sync-rollback.test.ts tests/gateway/deploy/api.test.ts tests/db/channel-wake-state.test.ts tests/proactive/compact-settle.test.ts tests/proactive/channel-compact-run.test.ts tests/agent/compact-run.test.ts tests/agent/skill-check-budget.test.ts tests/background/budget.test.ts tests/proactive/channel-input-metrics.test.ts tests/agent/channel-stable-prefix.test.ts tests/proactive/channel-compact-consider.test.ts tests/db/background-runs.test.ts tests/proactive/wake-status.test.ts tests/background/skill-check.test.ts tests/gateway/api/background.test.ts
       - name: Upload Postgres-only coverage to Codecov
         if: always()
         continue-on-error: true

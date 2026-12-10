@@ -61,4 +61,17 @@ describe("background_runs repo", () => {
     const rows = await Runs.listBetween("a1", "2026-10-22", "2026-10-26");
     expect(rows.map((r) => r.day)).toEqual(["2026-10-22", "2026-10-26"]);
   });
+
+  test("finish and finishOpen keep what the run changed; a later finish without it does not erase it", async () => {
+    const a = await Runs.start({ agentId: "a1", pass: "skill-check", scope: "agent", day: "2026-10-26" });
+    expect(await Runs.finishOpen(a, { agentId: "a1", pass: "skill-check" }, { tokens: T, costUsd: 0.1, outcome: "ok", changes: { skills: [{ name: "jira-triage", from: 3, to: 4 }], pages: 0 } })).toBe(true);
+    const b = await Runs.start({ agentId: "a1", pass: "nightly-review", scope: "agent", day: "2026-10-26" });
+    await Runs.finish(b, { tokens: T, costUsd: 0.1, outcome: "ok", changes: { pages: 2, pageSlugs: ["x/y"], reviewed: 1, cutShort: 0 } });
+    await Runs.finish(b, { tokens: T, costUsd: 0.1, outcome: "ok" });
+    const c = await run("a1", "digest", "2026-10-26", 0, "ok");
+    const rows = new Map((await Runs.listBetween("a1", "2026-10-26", "2026-10-26")).map((r) => [r.id, r]));
+    expect(rows.get(a)!.changes).toEqual({ skills: [{ name: "jira-triage", from: 3, to: 4 }], pages: 0 });
+    expect(rows.get(b)!.changes).toEqual({ pages: 2, pageSlugs: ["x/y"], reviewed: 1, cutShort: 0 });
+    expect(rows.get(c)!.changes).toBeNull();
+  });
 });

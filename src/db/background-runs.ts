@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { db } from "./schema";
 import type { TokenCounts } from "../background/prices";
+import { parseChanges, serializeChanges, type RunChanges } from "../background/changes";
 
 export type RunOutcome = "ok" | "skipped-budget" | "stopped-budget" | "error";
 
@@ -18,6 +19,8 @@ export interface BackgroundRun {
   day: string;
   /** The reported model with no price that ended this run as `error`, else null. */
   unpricedModel: string | null;
+  /** What the run changed (skills, pages, lessons, coverage); null for a run that recorded none (older rows, passes that do not report). */
+  changes: RunChanges | null;
 }
 
 interface Row {
@@ -36,6 +39,7 @@ interface Row {
   outcome: RunOutcome | null;
   day: string;
   unpriced_model?: string | null;
+  changes?: string | null;
 }
 
 function toRun(r: Row): BackgroundRun {
@@ -57,6 +61,7 @@ function toRun(r: Row): BackgroundRun {
     outcome: r.outcome,
     day: r.day,
     unpricedModel: r.unpriced_model ?? null,
+    changes: parseChanges(r.changes),
   };
 }
 
@@ -127,14 +132,14 @@ export async function progress(id: string, r: { tokens: TokenCounts; costUsd: nu
 
 export async function finish(
   id: string,
-  r: { tokens: TokenCounts; costUsd: number; outcome: RunOutcome; unpricedModel?: string },
+  r: { tokens: TokenCounts; costUsd: number; outcome: RunOutcome; unpricedModel?: string; changes?: RunChanges },
 ): Promise<void> {
   await db.run(
     `UPDATE background_runs
         SET tokens_input = ?, tokens_output = ?, tokens_cache_read = ?, tokens_cache_write = ?,
-            cost_usd = ?, outcome = ?, finished_at = ?, unpriced_model = ?
+            cost_usd = ?, outcome = ?, finished_at = ?, unpriced_model = ?, changes = COALESCE(?, changes)
       WHERE id = ?`,
-    [r.tokens.input, r.tokens.output, r.tokens.cache_read, r.tokens.cache_write, r.costUsd, r.outcome, Date.now(), r.unpricedModel ?? null, id],
+    [r.tokens.input, r.tokens.output, r.tokens.cache_read, r.tokens.cache_write, r.costUsd, r.outcome, Date.now(), r.unpricedModel ?? null, r.changes ? serializeChanges(r.changes) : null, id],
   );
 }
 
@@ -167,14 +172,14 @@ export async function get(id: string): Promise<BackgroundRun | null> {
 export async function finishOpen(
   id: string,
   owner: { agentId: string; pass: string },
-  r: { tokens: TokenCounts; costUsd: number; outcome: RunOutcome; unpricedModel?: string },
+  r: { tokens: TokenCounts; costUsd: number; outcome: RunOutcome; unpricedModel?: string; changes?: RunChanges },
 ): Promise<boolean> {
   const res = await db.run(
     `UPDATE background_runs
         SET tokens_input = ?, tokens_output = ?, tokens_cache_read = ?, tokens_cache_write = ?,
-            cost_usd = ?, outcome = ?, finished_at = ?, unpriced_model = ?
+            cost_usd = ?, outcome = ?, finished_at = ?, unpriced_model = ?, changes = COALESCE(?, changes)
       WHERE id = ? AND agent_id = ? AND pass = ? AND outcome IS NULL`,
-    [r.tokens.input, r.tokens.output, r.tokens.cache_read, r.tokens.cache_write, r.costUsd, r.outcome, Date.now(), r.unpricedModel ?? null, id, owner.agentId, owner.pass],
+    [r.tokens.input, r.tokens.output, r.tokens.cache_read, r.tokens.cache_write, r.costUsd, r.outcome, Date.now(), r.unpricedModel ?? null, r.changes ? serializeChanges(r.changes) : null, id, owner.agentId, owner.pass],
   );
   return res.changes > 0;
 }

@@ -261,6 +261,10 @@ type EvolveRun = {
    *  (output raised to PROVISIONAL_OUTPUT_TOKENS), for a turn that never
    *  reaches its result. */
   seen: Map<string, { model: string; tokens: TokenCounts }>;
+  /** write_skill calls of the check turn still awaiting their result, by tool_use id. */
+  pendingWrites: Map<string, string>;
+  /** Slugs the check turn wrote with write_skill and the call succeeded (reported with the finish; the ledger reads the version log). */
+  writes: Set<string>;
 };
 
 /** Permission resolver — called per tool use; given a sessionId so transports can present UI in the right thread. */
@@ -2534,6 +2538,10 @@ export class AgentManager extends EventEmitter {
             if (live) live.turnTools.push(block.name);
             const toolUseId = typeof block.id === "string" && block.id ? block.id : undefined;
             if (live && toolUseId) live.toolNames.set(toolUseId, block.name);
+            if (live?.inAutoEvolve && live.evolveRun && toolUseId && block.name === "mcp__slaude_skills__write_skill") {
+              const slug = (block.input as { slug?: unknown } | null | undefined)?.slug;
+              if (typeof slug === "string" && slug) live.evolveRun.pendingWrites.set(toolUseId, slug);
+            }
             // What the agent said through a reply tool is the turn's answer:
             // held here until its result says it was delivered (see toolResult).
             const replied = replyToolText(block.name, block.input);
@@ -2576,6 +2584,11 @@ export class AgentManager extends EventEmitter {
           const toolUseId = toolResultId(msg.message);
           const tool = toolUseId ? (live?.toolNames.get(toolUseId) ?? "") : "";
           if (toolUseId) live?.toolNames.delete(toolUseId);
+          const written = toolUseId ? live?.evolveRun?.pendingWrites.get(toolUseId) : undefined;
+          if (toolUseId && written !== undefined) {
+            live!.evolveRun!.pendingWrites.delete(toolUseId);
+            if (replyDelivered(msg.message, msg.tool_use_result)) live!.evolveRun!.writes.add(written);
+          }
           // A reply joins the conversation record once delivered: posted, or
           // held in the console (the operator got it). A refused or failed one
           // reached nobody.
@@ -2819,7 +2832,7 @@ export class AgentManager extends EventEmitter {
       console.log(`[mgr] skill check skipped session=${sessionId}: refused by the background budget`);
       return;
     }
-    const run: EvolveRun = { budget, runId: r.runId, base: live.lastModelUsage, seen: new Map() };
+    const run: EvolveRun = { budget, runId: r.runId, base: live.lastModelUsage, seen: new Map(), pendingWrites: new Map(), writes: new Set() };
     const movedOn =
       this.#live.get(sessionId) !== live ||
       // Any input since the qualifying turn ended, even one whose turn has
@@ -2871,7 +2884,7 @@ export class AgentManager extends EventEmitter {
 
   /** Detached: nothing awaits it, so a failure is logged, never thrown. */
   #finishEvolveRun(sessionId: string, run: EvolveRun, outcome: "ok" | "error", usage: ModelTokens): void {
-    void run.budget.finish(sessionId, run.runId, { usage, outcome }).catch((e) => {
+    void run.budget.finish(sessionId, run.runId, { usage, outcome, ...(run.writes.size > 0 ? { skills: [...run.writes] } : {}) }).catch((e) => {
       console.error(`[mgr] skill check run ${run.runId} could not be recorded session=${sessionId}: ${redactSecrets(e instanceof Error ? e.message : String(e))}`);
     });
   }
