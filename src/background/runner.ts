@@ -41,9 +41,14 @@ import { env } from "../config/env";
 import { redactSecrets } from "../gateway/core/status-text";
 import * as Runs from "../db/background-runs";
 import type { RunOutcome } from "../db/background-runs";
+import { reportRunChanges, type RunChanges } from "./changes";
 import { brainCall as defaultBrainCall } from "../knowledge/brain";
 import type { BrainOpCall } from "../knowledge/memory-trail";
 import { personaKbSourceIds } from "../knowledge/persona-kb";
+import { readPageRecord } from "../knowledge/memory-pages";
+import { getPageOrNull } from "../knowledge/memory-trail";
+import { agentSourceId } from "../knowledge/scope";
+import { LESSONS_PAGE_SLUG } from "./proposal-payload";
 import { m as metric } from "../metrics";
 import { personaDefaultModel } from "../persona/registry";
 import { canStart, localDay, overAfterStart, overLimit, PASS_MAX_TURNS, unpricedBlock, type BudgetConfig, type PassName } from "./budget";
@@ -89,6 +94,12 @@ export interface PassSpec {
   threads?: readonly string[];
   /** Shutdown: aborting it stops the pass after the turn in flight (outcome `error`). */
   signal?: AbortSignal;
+  /**
+   * What this pass knows about its own effects once the run is over (skills it retired, a summary it wrote, how much
+   * of the day a nightly review saw). Merged into the run's change record; the runner adds the pages the shared
+   * memoize tool saved and, for lessons upkeep, the lessons page's line diff. Reporting only.
+   */
+  report?: () => Partial<RunChanges>;
 }
 
 export interface RunnerDeps {
@@ -250,6 +261,27 @@ export interface PassResult {
   proposed?: string[];
 }
 
+/** The non-empty lines of the agent's lessons page, or null when it cannot be read (the diff is then unknown). */
+async function lessonLines(call: BrainOpCall, agentId: string): Promise<string[] | null> {
+  try {
+    const source = agentSourceId(agentId);
+    const rec = readPageRecord(await getPageOrNull(call, LESSONS_PAGE_SLUG, { clientId: agentId, sourceId: source, allowedSources: [source] }));
+    return rec ? rec.body.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) : [];
+  } catch {
+    return null;
+  }
+}
+
+/** Lines added, and lines rewritten or dropped, between two readings of the lessons page. */
+export function lessonDiff(before: string[], after: string[]): { added: number; changed: number } {
+  const b = new Set(before);
+  const a = new Set(after);
+  const added = after.filter((l) => !b.has(l)).length;
+  const removed = before.filter((l) => !a.has(l)).length;
+  const rewritten = Math.min(added, removed);
+  return { added: added - rewritten, changed: removed };
+}
+
 export async function runPass(spec: PassSpec, deps: RunnerDeps): Promise<PassResult> {
   const maxTurns = PASS_MAX_TURNS[spec.pass];
   if (maxTurns === undefined) throw new Error(`pass ${spec.pass} does not run through the pass runner`);
@@ -257,6 +289,8 @@ export async function runPass(spec: PassSpec, deps: RunnerDeps): Promise<PassRes
   // Fails loudly on an unusable user id or a clashing extra tool name before anything is recorded.
   passReadSources(spec.scope, spec.agentId, kbSources);
   const proposed: string[] = [];
+  /** Slugs the memoize tool saved, in order (the run's change record). */
+  const saved: string[] = [];
   const { server, toolIds } = createPassMcpServer(
     {
       scope: spec.scope,
@@ -266,6 +300,7 @@ export async function runPass(spec: PassSpec, deps: RunnerDeps): Promise<PassRes
       call: deps.brainCall,
       now: deps.now,
       onProposed: (id) => proposed.push(id),
+      onSaved: (slug) => saved.push(slug),
       // A commitment the pass writes is indexed for the promise scheduler (phase E).
       onWritten: (pages) =>
         indexWritten(pages, {
@@ -290,10 +325,11 @@ export async function runPass(spec: PassSpec, deps: RunnerDeps): Promise<PassRes
   let day = localDay(startedAt, "UTC");
   const row = () => ({ agentId: spec.agentId, pass: spec.pass, scope: scopeLabel(spec.scope), day, startedAt: startedAt.getTime() });
 
-  const settle = async (runId: string, outcome: Outcome, tokens: TokenCounts, cost: number, unpricedModel?: string) => {
-    await Runs.finish(runId, { tokens, costUsd: cost, outcome, ...(unpricedModel ? { unpricedModel } : {}) });
+  const settle = async (runId: string, outcome: Outcome, tokens: TokenCounts, cost: number, unpricedModel?: string, changes?: RunChanges) => {
+    await Runs.finish(runId, { tokens, costUsd: cost, outcome, ...(unpricedModel ? { unpricedModel } : {}), ...(changes ? { changes } : {}) });
     metric.backgroundRunsTotal.inc({ ...labels, outcome });
     if (cost > 0) metric.backgroundCostUsdTotal.inc(labels, cost);
+    if (changes) reportRunChanges({ agentId: spec.agentId, pass: spec.pass, outcome, costUsd: cost, changes });
     return { outcome, costUsd: cost, runId, proposed };
   };
 
@@ -347,6 +383,8 @@ export async function runPass(spec: PassSpec, deps: RunnerDeps): Promise<PassRes
     }
   }
   const openId = runId;
+  // Lessons upkeep: the lessons page before, to say afterwards what the run did to it.
+  const lessonsBefore = spec.pass === "lessons-upkeep" ? await lessonLines(deps.brainCall, spec.agentId) : null;
   if (spec.signal?.aborted) {
     console.log(`${tag}: not started: shutting down`);
     return settle(openId, "error", ZERO, 0);
@@ -484,5 +522,28 @@ export async function runPass(spec: PassSpec, deps: RunnerDeps): Promise<PassRes
     outcome = "error";
     console.log(`${tag}: stopped: shutting down`);
   }
-  return settle(openId, outcome, tokens, cost, outcome === "error" ? unpricedModel : undefined);
+  return settle(openId, outcome, tokens, cost, outcome === "error" ? unpricedModel : undefined, await collectChanges());
+
+  /** What the run changed: pages the shared tool saved, what the pass itself reports, and the lessons diff. Never throws. */
+  async function collectChanges(): Promise<RunChanges> {
+    const changes: RunChanges = {};
+    try {
+      Object.assign(changes, spec.report?.() ?? {});
+    } catch (e) {
+      console.error(`${tag}: could not read the pass's own change report: ${errMsg(e)}`);
+    }
+    // The lessons page is counted as lessons, not as a page.
+    const slugs = spec.pass === "lessons-upkeep" ? saved.filter((s) => s !== LESSONS_PAGE_SLUG) : saved;
+    changes.pages = (changes.pages ?? 0) + slugs.length;
+    changes.pageSlugs = [...(changes.pageSlugs ?? []), ...slugs];
+    if (lessonsBefore !== null) {
+      const after = await lessonLines(deps.brainCall, spec.agentId);
+      if (after !== null) {
+        const d = lessonDiff(lessonsBefore, after);
+        changes.lessonsAdded = d.added;
+        changes.lessonsChanged = d.changed;
+      }
+    }
+    return changes;
+  }
 }
