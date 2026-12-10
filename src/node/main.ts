@@ -36,6 +36,8 @@ import { NodeClient } from "./client";
 import { nodeHandshake } from "./handshake";
 import { installRejectionGuard } from "./rejection-guard";
 import { reportNodePlugins } from "./plugin-report";
+import { initLifecycle, noteSignal } from "../lifecycle";
+import { getBuildInfo } from "../build-info";
 import { randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import { type NodeManifest, NodeManifestError, describeNodeManifest, loadNodeManifest } from "./manifest";
@@ -86,6 +88,13 @@ async function main() {
   // worker claims a job, so it describes the image and no agent turn's writes.
   // The worker heartbeats under the same id the report names, which is how the
   // gateway knows this process's report is live.
+  let version = "unknown";
+  try {
+    version = getBuildInfo().version;
+  } catch {
+    /* an enforced bundle that does not verify must not change how the node boots */
+  }
+  initLifecycle({ version, role: "node" });
   const instance = `${hostname()}-${randomBytes(3).toString("hex")}`;
 
   // Remote filesystem sync: prove the object store works before claiming a job,
@@ -116,6 +125,7 @@ async function main() {
   const shutdown = (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
+    noteSignal(signal, "[node]");
     console.log(`[node] ${signal} — draining`);
     void handle
       .stop()

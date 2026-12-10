@@ -197,6 +197,7 @@ export const metrics = new Registry(parseLabels(process.env.SLAUDE_METRICS_LABEL
 // Pre-declared metric handles so callers don't have to remember names.
 export const m = {
   buildInfo: metrics.gauge("slaude_build_info", "Build identity of this process: always 1, the labels carry version, bundle and lock (12 hex characters or none)."),
+  processStartTimeSeconds: metrics.gauge("process_start_time_seconds", "Start time of this process in Unix seconds (a change between scrapes is a restart)."),
   sessionsLive: metrics.gauge("slaude_sessions_live", "Number of live SDK sessions in this process."),
   decisionRequestsTotal: metrics.counter("slaude_decision_requests_total", "Decision-adapter requests, labeled by adapter and outcome (ok|timeout|error)."),
   gateDecisionsTotal: metrics.counter("slaude_gate_decisions_total", "Decision-gate decisions, labeled by action (run|record|record_doubt|drop), source (adapter|rules) and mode (shadow|on)."),
@@ -370,3 +371,6 @@ export const m = {
   storageSelfcheckOk: metrics.gauge("slaude_storage_selfcheck_ok", "1 when the last startup self-check of the object store passed, 0 when it failed."),
   skillsInvalidationLag: metrics.histogram("slaude_skills_invalidation_lag_seconds", "Time from a write_skill commit to this node's refreshed skill cache.", [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30]),
 };
+
+// Set once at load, so every role that serves this registry reports it.
+m.processStartTimeSeconds.set(Math.floor(Date.now() / 1000 - process.uptime()));
