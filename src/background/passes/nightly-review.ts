@@ -169,6 +169,8 @@ export interface PersonDay {
   turns: TranscriptTurn[];
   /** The threads (`<channel>:<threadTs>`) their turns came from. */
   threads: string[];
+  /** A thread of theirs hit gbrain's timeline limit: some of the day's turns may be missing. */
+  ceiling?: boolean;
 }
 
 /**
@@ -182,9 +184,15 @@ export interface PlaceDay {
   source: string;
   turns: TranscriptTurn[];
   threads: string[];
+  /** A thread of this place hit gbrain's timeline limit. */
+  ceiling?: boolean;
 }
 
-export async function collectDay(group: AgentGroup, day: string, deps: NightlyDeps): Promise<{ agent: TranscriptTurn[]; agentThreads: string[]; users: PersonDay[]; places: PlaceDay[] }> {
+export async function collectDay(
+  group: AgentGroup,
+  day: string,
+  deps: NightlyDeps,
+): Promise<{ agent: TranscriptTurn[]; agentThreads: string[]; users: PersonDay[]; places: PlaceDay[]; agentCeiling?: boolean }> {
   const tag = `[background] agent=${group.agentId} pass=nightly-review`;
   const since = Date.parse(`${day}T00:00:00Z`) - MAX_OFFSET_MS;
   const sessions = await Sessions.updatedSince(group.personaIds, since, MAX_SESSIONS);
@@ -195,10 +203,13 @@ export async function collectDay(group: AgentGroup, day: string, deps: NightlyDe
   const appOf = new Map(sessions.map((s) => [conversationSlug(s.id), s.slack_app_id ?? null]));
   const threadOf = new Map(sessions.map((s) => [conversationSlug(s.id), s.slack_channel_id && s.slack_thread_ts ? `${s.slack_channel_id}:${s.slack_thread_ts}` : null]));
   const only = (source: string): BrainScope => ({ clientId: group.agentId, sourceId: source, allowedSources: [source] });
+  /** Sources with a thread that returned gbrain's whole timeline limit. */
+  const ceilingSources = new Set<string>();
   const timeline = async (source: string, slug: string): Promise<DayRow[]> => {
     const rows = await deps.call("get_timeline", { slug }, only(source));
     if (!Array.isArray(rows)) return [];
     if (rows.length >= TIMELINE_CEILING) {
+      ceilingSources.add(source);
       console.warn(`${tag}: ${slug} in ${source} returned ${rows.length} timeline entries, gbrain's limit; some of ${day}'s turns may be missing`);
     }
     return rows as DayRow[];
@@ -235,6 +246,7 @@ export async function collectDay(group: AgentGroup, day: string, deps: NightlyDe
       if (th && !person.threads.includes(th)) person.threads.push(th);
       if (!person.app?.apiAppId && apiAppId) person.app = { apiAppId, teamId };
       person.turns.push(...own);
+      if (ceilingSources.has(source)) person.ceiling = true;
       users.set(key, person);
     }
   }
@@ -252,16 +264,17 @@ export async function collectDay(group: AgentGroup, day: string, deps: NightlyDe
       const threads = new Set<string>();
       for (const slug of await candidatesIn(source, [...teamOf.keys()], deps.call, scope)) {
         const rows = await deps.call("get_timeline", { slug }, scope);
+        if (Array.isArray(rows) && rows.length >= TIMELINE_CEILING) ceilingSources.add(source);
         if (Array.isArray(rows) && rows.length >= TIMELINE_CEILING) console.warn(`${tag}: ${slug} in ${source} returned ${rows.length} timeline entries, gbrain's limit; some of ${day}'s turns may be missing`);
         const t = threadTurns(Array.isArray(rows) ? (rows as DayRow[]) : [], slug, day, group.timeZone);
         turns.push(...t);
         const th = threadOf.get(slug);
         if (t.length > 0 && th) threads.add(th);
       }
-      if (turns.length > 0) places.push({ source, turns, threads: [...threads] });
+      if (turns.length > 0) places.push({ source, turns, threads: [...threads], ...(ceilingSources.has(source) ? { ceiling: true } : {}) });
     }
   }
-  return { agent, agentThreads: [...agentThreads], users: [...users.values()], places };
+  return { agent, agentThreads: [...agentThreads], users: [...users.values()], places, ...(ceilingSources.has(agentSrc) ? { agentCeiling: true } : {}) };
 }
 
 /** Only that person's own turns, the agent's and runtime text: a pass never mixes two people. */
@@ -312,18 +325,18 @@ export interface NightlyResult {
 export async function runNightlyReview(r: AgentGroup & { slot: string; signal?: AbortSignal }, deps: NightlyDeps): Promise<NightlyResult[]> {
   const day = reviewedDay(r.slot);
   const tag = `[background] agent=${r.agentId} pass=nightly-review`;
-  const { agent, agentThreads, users, places } = await collectDay(r, day, deps);
+  const { agent, agentThreads, users, places, agentCeiling } = await collectDay(r, day, deps);
   const run = deps.run ?? runPass;
   const out: NightlyResult[] = [];
-  const queue: Array<{ scope: PassScope; app?: AppRef; prompt: () => string; transcripts: TranscriptTurn[]; threads: string[] }> = [];
+  const queue: Array<{ scope: PassScope; app?: AppRef; prompt: () => string; transcripts: TranscriptTurn[]; threads: string[]; ceiling?: boolean }> = [];
   if (agent.length > 0) {
-    queue.push({ scope: { kind: "agent" }, prompt: () => renderPassPrompt("nightly-review-agent", { DAY: day, PROPOSALS_SLUG, LESSONS_SLUG }), transcripts: agent, threads: agentThreads });
+    queue.push({ scope: { kind: "agent" }, prompt: () => renderPassPrompt("nightly-review-agent", { DAY: day, PROPOSALS_SLUG, LESSONS_SLUG }), transcripts: agent, threads: agentThreads, ...(agentCeiling ? { ceiling: true } : {}) });
   }
   for (const p of places) {
-    queue.push({ scope: { kind: "place", source: p.source }, prompt: () => renderPassPrompt("nightly-review-place", { DAY: day, PROPOSALS_SLUG, LESSONS_SLUG }), transcripts: p.turns, threads: p.threads });
+    queue.push({ scope: { kind: "place", source: p.source }, prompt: () => renderPassPrompt("nightly-review-place", { DAY: day, PROPOSALS_SLUG, LESSONS_SLUG }), transcripts: p.turns, threads: p.threads, ...(p.ceiling ? { ceiling: true } : {}) });
   }
   for (const u of users) {
-    queue.push({ scope: { kind: "user", userId: u.userId, teamId: u.teamId }, ...(u.app ? { app: u.app } : {}), prompt: () => renderPassPrompt("nightly-review-user", { DAY: day, USER_ID: u.userId }), transcripts: u.turns, threads: u.threads });
+    queue.push({ scope: { kind: "user", userId: u.userId, teamId: u.teamId }, ...(u.app ? { app: u.app } : {}), prompt: () => renderPassPrompt("nightly-review-user", { DAY: day, USER_ID: u.userId }), transcripts: u.turns, threads: u.threads, ...(u.ceiling ? { ceiling: true } : {}) });
   }
   const label = (s: PassScope) => (s.kind === "user" ? `user:${s.userId}` : s.kind === "place" ? `place:${s.source}` : "agent");
   for (const [i, q] of queue.entries()) {
@@ -331,14 +344,19 @@ export async function runNightlyReview(r: AgentGroup & { slot: string; signal?: 
       console.log(`${tag}: shutting down; not reviewed on ${day}: ${queue.slice(i).map((x) => label(x.scope)).join(", ")}`);
       break;
     }
+    const transcripts = capped(q.transcripts, tag);
+    // Coverage, for the run's change record: this run reviewed one person or place; it saw less than the whole
+    // day when turns were left out of an over-long transcript or a thread hit gbrain's timeline limit.
+    const cutShort = transcripts.length < q.transcripts.length || q.ceiling === true ? 1 : 0;
     const spec: PassSpec = {
       pass: "nightly-review",
       personaId: r.personaId,
       agentId: r.agentId,
       scope: q.scope,
       prompt: q.prompt(),
-      transcripts: capped(q.transcripts, tag),
+      transcripts,
       threads: q.threads,
+      report: () => ({ reviewed: 1, cutShort }),
       ...(r.signal ? { signal: r.signal } : {}),
     };
     const res = await run(spec, deps.runner);
