@@ -28,6 +28,7 @@ slaude speaks to Slack exclusively through **Socket Mode** (no public HTTP endpo
 |------|----------|---------|---------------------|
 | `SLACK_BOT_TOKEN` | Yes | `xoxb-…` | **OAuth & Permissions → Install to workspace → Bot User OAuth Token**. Reinstall whenever `manifest.json` scopes change. |
 | `SLACK_APP_TOKEN` | Yes | `xapp-…` | **Basic Information → App-Level Tokens → Generate** with scope `connections:write`. This is the Socket Mode pipe. |
+| `SLACK_APP_REFRESH_TOKEN` | No | `xoxe-1-…` | Only for a Slack app with app-level token rotation turned on: the refresh token shown once, next to the `xoxe.xapp-…` access token, when the app-level token is created. See [Rotating app-level tokens](#rotating-app-level-tokens). |
 | `SLACK_USER_TOKEN` | No | `xoxp-…` | Optional user token for presence (`users.profile.set`) and — only when `SLACK_POST_AS_USER=true` — posting as your real Slack user instead of the bot. |
 
 > **Callout — Do not commit tokens.** `.env` and `~/.slaude/.env` are gitignored. If a token appears in `git diff --cached`, `git reset` immediately and rotate it in Slack. Treat `xoxb`/`xapp`/`xoxp` with the same care as `sk-ant`.
@@ -246,7 +247,27 @@ All vars are read via `src/config/env.ts` (`req()` throws on missing, `opt()` re
 | Name | Required | Default | Description |
 |------|----------|---------|-------------|
 | `SLACK_BOT_TOKEN` | Yes | — | `xoxb-…` bot token. `req()` throws `missing env SLACK_BOT_TOKEN` if empty. |
-| `SLACK_APP_TOKEN` | Yes | — | `xapp-…` app-level token with `connections:write`. `req()` throws if empty. |
+| `SLACK_APP_TOKEN` | Yes | — | `xapp-…` app-level token with `connections:write`. `req()` throws if empty. With rotation on, the `xoxe.xapp-…` access token; it is only the starting value once `SLACK_APP_REFRESH_TOKEN` is set. |
+| `SLACK_APP_REFRESH_TOKEN` | No | — | `xoxe-1-…` refresh token of a rotating app-level token. Set, the gateway refreshes the app-level token before it expires (Slack expires it 12 hours after issue) and keeps the live pair in a state file. Requires `SLACK_CLIENT_ID` and `SLACK_CLIENT_SECRET` of the same app; without them the boot is refused. Socket mode only. Gateway-only: stripped from the agent child's environment and refused on a node. See [Rotating app-level tokens](#rotating-app-level-tokens). |
+| `SLAUDE_SLACK_APP_TOKEN_STATE` | No | `slack-app-token.json` beside the database | Where the live pair of a rotating app-level token is kept (mode `0600`). Absolute, or relative to `$SLAUDE_HOME`. Must be on storage that survives a restart: the boot is refused if it cannot be written. |
+
+#### Rotating app-level tokens
+
+A Slack app can turn on token rotation for its app-level tokens (**Basic Information → App-Level Tokens → Token rotation**, or `settings.app_level_token_rotation_enabled` in the manifest). Slack does not let it be turned off again. From then on a new app-level token is a pair: an access token (`xoxe.xapp-…`) that expires 12 hours after issue and a refresh token (`xoxe-1-…`). Both are shown once.
+
+Put the access token in `SLACK_APP_TOKEN`, the refresh token in `SLACK_APP_REFRESH_TOKEN`, and the app's client id and secret (**Basic Information → App Credentials**) in `SLACK_CLIENT_ID` and `SLACK_CLIENT_SECRET`. The gateway then:
+
+- refreshes at boot when it has no stored pair, and again one hour before each expiry (`oauth.v2.access` with `grant_type=refresh_token`);
+- writes each new pair to the state file before using it, and reads it back at the next boot;
+- gives the Socket Mode client the current token on every connection, and refreshes first if the token is due. An open connection is not interrupted: Slack keeps the previous access token valid until its own expiry.
+
+Things to know:
+
+- **The refresh token is single use.** Each refresh returns a new one and spends the old one, so after the first refresh the values in the environment are spent and only the state file holds a working pair. Keep that file on a persistent volume. If it is lost, create a new app-level token in the Slack app settings and set both variables again.
+- **A new `SLACK_APP_REFRESH_TOKEN` wins.** The state file records which environment value it descends from, so replacing the variable replaces the stored pair at the next boot.
+- **One process.** Two processes sharing one pair would each spend the other's refresh token. Run a rotating token on a single socket-mode process.
+- **A failed refresh does not stop the gateway.** It logs `[slack-app-token] refresh failed: …` with Slack's error code, keeps the current token and tries again (30 seconds, then longer, up to every 10 minutes). Watch `slaude_slack_app_token_refresh_total{result}` and `slaude_slack_app_token_expiry_seconds`: an expiry close to now that is not moving means the socket will not reconnect once the token lapses.
+- A plain `xapp-…` token needs none of this and behaves as before.
 
 ### Anthropic / provider
 

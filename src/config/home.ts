@@ -19,6 +19,10 @@ const dbPath = underHome(process.env.SLAUDE_DB_PATH, join(SLAUDE_HOME, "db.sqlit
 // Per-session cwd root, overridable via SLAUDE_WORKSPACES. The sim redirects db +
 // workspaces under $SLAUDE_HOME/sim/ so it shares config but never mutates prod state.
 const workspacesPath = underHome(process.env.SLAUDE_WORKSPACES, join(SLAUDE_HOME, "workspaces"));
+// The live pair of a rotating Slack app-level token (src/gateway/slack/app-token.ts).
+// Beside the database by default, because that is the directory a deployment
+// already keeps on persistent storage.
+const slackAppTokenPath = underHome(process.env.SLAUDE_SLACK_APP_TOKEN_STATE, join(dirname(dbPath), "slack-app-token.json"));
 
 export const paths = {
   home: SLAUDE_HOME,
@@ -27,6 +31,7 @@ export const paths = {
   config: join(SLAUDE_HOME, "config.yaml"),
   env: join(SLAUDE_HOME, ".env"),
   db: dbPath,
+  slackAppToken: slackAppTokenPath,
   workspaces: workspacesPath,
   knowledge: join(SLAUDE_HOME, "knowledge"),
   claudeConfig: join(SLAUDE_HOME, ".claude"),

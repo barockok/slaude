@@ -292,6 +292,14 @@ export const env = {
     botToken: () => req("SLACK_BOT_TOKEN"),
     appToken: () => req("SLACK_APP_TOKEN"),
     /**
+     * Refresh token of a rotating app-level token (`xoxe-1-...`, issued with an
+     * `xoxe.xapp-` access token by a Slack app that has app-level token rotation
+     * on). Set, the gateway refreshes SLACK_APP_TOKEN before it expires and keeps
+     * the live pair in a state file; needs SLACK_CLIENT_ID and SLACK_CLIENT_SECRET.
+     * Unset (a plain `xapp-` token), nothing changes.
+     */
+    appRefreshToken: () => opt("SLACK_APP_REFRESH_TOKEN").trim(),
+    /**
      * OAuth install flow (spec §5 model B, one app installed to many
      * workspaces). Setting SLACK_CLIENT_ID enables GET /slack/oauth/start +
      * /slack/oauth/callback on the HTTP transport; unset, both 404. The
