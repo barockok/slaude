@@ -186,6 +186,29 @@ describe("budgeted skill check", () => {
     await shutdown(mgr, row.id);
   });
 
+  it("the finish names the skills the check turn wrote with write_skill, and only the calls that succeeded", async () => {
+    const mgr = new AgentManager();
+    const { budget, finishes } = fakeBudget(async () => ({ ok: true, runId: "run-w" }));
+    mgr.setBackgroundBudget(budget);
+    const row = await mgr.ensureSession(thread());
+    const write = (id: string, slug: string) => ({ type: "tool_use", id, name: "mcp__slaude_skills__write_skill", input: { slug } });
+    const answer = (id: string, text: string, isError = false) => ({
+      type: "user",
+      message: { content: [{ type: "tool_result", tool_use_id: id, content: text, ...(isError ? { is_error: true } : {}) }] },
+      tool_use_result: isError ? { is_error: true, content: text } : text,
+    });
+    qualifyingThenCheck((s) => {
+      s.emit(asst([write("tu1", "jira-triage"), write("tu2", "broken")]));
+      s.emit(answer("tu1", "updated skill /jira-triage at /x"));
+      s.emit(answer("tu2", "refused: bad", true));
+      s.emit(res({ usage: usage(300, 40), modelUsage: modelUsage(1300, 140) }));
+    });
+    await mgr.sendMessage(row.id, "do a thing");
+    await until(() => finishes.length === 1, 3000, "finish");
+    expect(finishes[0]!.r.skills).toEqual(["jira-triage"]);
+    await shutdown(mgr, row.id);
+  });
+
   it("per-turn modelUsage: the check's own figure, not a difference from the user turn's", async () => {
     const mgr = new AgentManager();
     const { budget, finishes } = fakeBudget(async () => ({ ok: true, runId: "run-pt" }));

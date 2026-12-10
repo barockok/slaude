@@ -24,7 +24,7 @@ export function makeNodeSkillCheckBudget(deps: {
     // The reported model is a label fallback only; the gateway validates it.
     start: (sessionId, _personaId, reportedModel) => deps.withToken(sessionId, (t) => deps.client.skillCheckStart(t, reportedModel)),
     finish: (sessionId, runId, r) =>
-      deps.withToken(sessionId, (t) => deps.client.skillCheckFinish({ runId, outcome: r.outcome, usage: r.usage }, t)),
+      deps.withToken(sessionId, (t) => deps.client.skillCheckFinish({ runId, outcome: r.outcome, usage: r.usage, ...(r.skills && r.skills.length > 0 ? { skills: r.skills } : {}) }, t)),
   };
 }
 

@@ -641,7 +641,7 @@ export class NodeClient {
   }
 
   async skillCheckFinish(
-    body: { runId: string; outcome: "ok" | "error" | "stopped-budget"; stats?: { turns?: number; durationMs?: number; cap?: "usd" | "turns" | "minutes" }; usage: Record<string, { input: number; output: number; cache_read: number; cache_write: number }> },
+    body: { runId: string; skills?: string[]; outcome: "ok" | "error" | "stopped-budget"; stats?: { turns?: number; durationMs?: number; cap?: "usd" | "turns" | "minutes" }; usage: Record<string, { input: number; output: number; cache_read: number; cache_write: number }> },
     jobToken: string,
     path = "/v1/background/skill-check/finish",
   ): Promise<void> {

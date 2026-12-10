@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { db } from "../../src/db/schema";
 import * as Runs from "../../src/db/background-runs";
 import { finishSkillCheck, SKILL_CHECK_STALE_MS, startSkillCheck, sweepStaleSkillChecks, warnUnpricedModels, type SkillCheckDeps } from "../../src/background/skill-check";
+import * as SkillVersions from "../../src/db/skill-versions";
 import { resetAgentId, setAgentId } from "../../src/knowledge/agent-identity";
 import type { PriceTable } from "../../src/background/prices";
 
@@ -149,5 +150,34 @@ describe("boot warning", () => {
     warnSpy.mockClear();
     expect(warnUnpricedModels(TABLE, [MODEL, ""])).toEqual([]);
     expect(warnSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("skill-check changes", () => {
+  test("a finished check reports the skills it wrote from the version log: new, updated, and a write that changed nothing", async () => {
+    await db.run("DELETE FROM skill_versions");
+    const a = await start(1);
+    if (!a.ok) throw new Error("expected a start");
+    const at = T0.getTime();
+    const row = (slug: string, version: number, capturedAt: number) => ({ scope: "global", slug, version, contentHash: `h${slug}${version}`, skillMd: "x", skillMdTruncated: false, fileCount: 1, totalBytes: 1, capturedAt, origin: "agent" as const });
+    await SkillVersions.insert(row("jira-triage", 3, at - 5000));
+    await SkillVersions.insert(row("jira-triage", 4, at + 1000));
+    await SkillVersions.insert(row("ngmis-query", 1, at + 2000));
+    await SkillVersions.insert(row("unchanged", 2, at - 9000));
+    const usage = { [MODEL]: { input: 1000, output: 0, cache_read: 0, cache_write: 0 } } as never;
+    await finishSkillCheck({ runId: a.runId, agentId: "U0AGENT", usage, outcome: "ok", skills: { persona: "default", slugs: ["jira-triage", "ngmis-query", "unchanged", "never-captured"] } }, deps(1));
+    const run = (await Runs.get(a.runId))!;
+    expect(run.changes).toEqual({ skills: [{ name: "jira-triage", from: 3, to: 4 }, { name: "ngmis-query", from: null, to: 1 }] });
+    expect(logSpy.mock.calls.map((c: unknown[]) => String(c[0]))).toContain(
+      "[background] agent=U0AGENT pass=skill-check outcome=ok cost=0.0010 skills_new=1 skills_updated=1 skills=jira-triage(v3->v4),ngmis-query(new) pages=0",
+    );
+  });
+
+  test("a check that wrote nothing says changed=none", async () => {
+    const a = await start(1);
+    if (!a.ok) throw new Error("expected a start");
+    await finishSkillCheck({ runId: a.runId, agentId: "U0AGENT", usage: {}, outcome: "ok" }, deps(1));
+    expect((await Runs.get(a.runId))!.changes).toEqual({ skills: [] });
+    expect(logSpy.mock.calls.map((c: unknown[]) => String(c[0])).some((l: string) => l.includes("pass=skill-check outcome=ok") && l.endsWith("pages=0 changed=none"))).toBe(true);
   });
 });

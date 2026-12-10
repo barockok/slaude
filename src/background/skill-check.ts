@@ -18,6 +18,9 @@
  */
 import * as Runs from "../db/background-runs";
 import type { RunOutcome } from "../db/background-runs";
+import * as SkillVersions from "../db/skill-versions";
+import { flushSkillVersionCaptures } from "../skills/versions";
+import { reportRunChanges, type RunChanges, type SkillChange } from "./changes";
 import type { SessionRow } from "../db/schema";
 import * as Sessions from "../db/sessions";
 import { env } from "../config/env";
@@ -69,7 +72,31 @@ export interface SkillCheckBudget {
    */
   start(sessionId: string, personaId: string, reportedModel?: string): Promise<{ ok: boolean; runId?: string }>;
   /** Record the check turn's usage, per model, and end the run. Throws on failure. */
-  finish(sessionId: string, runId: string, r: { usage: ModelTokens; outcome: "ok" | "error" }): Promise<void>;
+  finish(sessionId: string, runId: string, r: { usage: ModelTokens; outcome: "ok" | "error"; skills?: string[] }): Promise<void>;
+}
+
+/**
+ * The skills a check turn wrote, from the version log: for each slug the turn called `write_skill` on
+ * (successfully; the manager saw the tool result), the newest `skill_versions` row when it was captured at or after
+ * the run started. New when that row is version 1, updated (previous version -> this one) otherwise. A write that left
+ * the content as it was records no row and so is not a change; a write whose row has not been captured by the time
+ * the run ends (a node's write reaches the gateway through the skill sync, up to a reconcile interval later) is not
+ * seen either. Never throws.
+ */
+export async function skillChangesSince(a: { persona?: string; slugs: readonly string[]; since: number }): Promise<SkillChange[]> {
+  const out: SkillChange[] = [];
+  try {
+    await flushSkillVersionCaptures();
+    const scope = SkillVersions.versionScope(a.persona);
+    for (const slug of [...new Set(a.slugs)]) {
+      const [latest] = await SkillVersions.list(scope, slug, 1);
+      if (!latest || latest.capturedAt < a.since) continue;
+      out.push({ name: slug, from: latest.version > 1 ? latest.version - 1 : null, to: latest.version });
+    }
+  } catch (e) {
+    console.error(`[background] pass=${SKILL_CHECK}: could not read the skill versions a check wrote: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  return out;
 }
 
 /**
@@ -223,7 +250,7 @@ export async function sweepStaleSkillChecks(now: Date = new Date()): Promise<num
  * price start checked) and the run ends as `error`.
  */
 export async function finishSkillCheck(
-  a: { runId: string; agentId: string; usage: ModelTokens; outcome: "ok" | "error" | "stopped-budget"; pass?: TurnPass; stats?: WakeStats },
+  a: { runId: string; agentId: string; usage: ModelTokens; outcome: "ok" | "error" | "stopped-budget"; pass?: TurnPass; stats?: WakeStats; skills?: { persona?: string; slugs: string[] } },
   deps: SkillCheckDeps = {},
 ): Promise<{ ok: true; costUsd: number } | { ok: false; reason: "not-open" }> {
   const pass = a.pass ?? SKILL_CHECK;
@@ -257,10 +284,14 @@ export async function finishSkillCheck(
     total = Math.max(run.costUsd, env.wakeMaxUsd());
   }
   const unpricedModel = unpriced.length > 0 ? unpriced[0] || "(none named)" : undefined;
-  if (!(await Runs.finishOpen(a.runId, { agentId: a.agentId, pass }, { tokens, costUsd: total, outcome, ...(unpricedModel ? { unpricedModel } : {}) }))) {
+  // What a check changed: the skills it wrote, from the version log (never from what the model said).
+  const changes: RunChanges | undefined =
+    pass === SKILL_CHECK ? { skills: await skillChangesSince({ ...(a.skills?.persona !== undefined ? { persona: a.skills.persona } : {}), slugs: a.skills?.slugs ?? [], since: run.startedAt }) } : undefined;
+  if (!(await Runs.finishOpen(a.runId, { agentId: a.agentId, pass }, { tokens, costUsd: total, outcome, ...(unpricedModel ? { unpricedModel } : {}), ...(changes ? { changes } : {}) }))) {
     return { ok: false, reason: "not-open" };
   }
   settleMetrics(a.agentId, outcome, total, pass);
+  if (changes) reportRunChanges({ agentId: a.agentId, pass, outcome, costUsd: total, changes });
   // What the run read, by kind: the cache-read share of a wake and of a compaction (spec 2026-12-09 section 6a).
   if (pass === "heartbeat-wake" || pass === "channel-compact") countChannelInput(a.agentId, pass === "channel-compact" ? "compact" : "wake", countsOfTokens(tokens));
   if (pass === "heartbeat-wake") {
@@ -281,8 +312,8 @@ export async function finishSkillCheck(
  * turns run as ("agent" or "user:<id>"); the model is the session row's.
  */
 export function ledgerSkillCheckBudget(o: { scopeFor(sessionId: string): Promise<string> } & SkillCheckDeps): SkillCheckBudget {
-  /** runId → the agent it was opened for (one process: the run never leaves it). */
-  const agents = new Map<string, string>();
+  /** runId → the agent and persona it was opened for (one process: the run never leaves it). */
+  const agents = new Map<string, { agentId: string; personaId: string }>();
   return {
     async start(sessionId, personaId, reportedModel) {
       const row = await Sessions.findById(sessionId);
@@ -292,14 +323,15 @@ export function ledgerSkillCheckBudget(o: { scopeFor(sessionId: string): Promise
         o,
       );
       if (!r.ok) return { ok: false };
-      agents.set(r.runId, r.agentId);
+      agents.set(r.runId, { agentId: r.agentId, personaId });
       return { ok: true, runId: r.runId };
     },
     async finish(_sessionId, runId, r) {
-      const agentId = agents.get(runId);
+      const opened = agents.get(runId);
       agents.delete(runId);
-      if (agentId === undefined) throw new Error(`skill-check run ${runId} was not opened here`);
-      const done = await finishSkillCheck({ runId, agentId, ...r }, o);
+      if (opened === undefined) throw new Error(`skill-check run ${runId} was not opened here`);
+      const { skills, ...rest } = r;
+      const done = await finishSkillCheck({ runId, agentId: opened.agentId, ...rest, ...(skills && skills.length > 0 ? { skills: { persona: opened.personaId, slugs: skills } } : {}) }, o);
       if (!done.ok) throw new Error(`skill-check run ${runId} is not open`);
     },
   };
