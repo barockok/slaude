@@ -6,7 +6,7 @@ import { checkUploadUrl } from "../upload/url";
 import { deliver, formatOutbound, outbound, OutboundRefusal, TRACKER_HIDDEN, type OutboundKind, type OutboundOptions } from "./outbound";
 import { SLACK_SURFACE_ID } from "../core/surface";
 import { messageAuthor, messageToText } from "./message-text";
-import { agentMessage } from "./identity-footnote";
+import { agentMessage, markPosted } from "./identity-mark";
 import type {
   ApprovalRequest,
   ApprovalResult,
@@ -66,14 +66,18 @@ export class SlackSurface implements Surface {
     };
   }
 
-  /** `kind`: the agent's chat message (carries the identity footnote when on); null: the runtime's own text. */
+  /** `kind`: the agent's chat message (carries the identity mark when on); null: the runtime's own text. */
   async #post(text: string, kind: OutboundKind | null = null): Promise<string> {
-    const r = await this.#client.chat.postMessage({ channel: this.#b.conversationId, thread_ts: this.#b.threadRef, ...(await agentMessage(text, { kind, sentThread: this.#b.threadRef, lockThread: this.#thread() })), mrkdwn: true }); // outbound: surface reply, edit and upload caption through deliver(); runtime and tracker text through outbound() too
+    const am = await agentMessage(text, { kind, sentThread: this.#b.threadRef, lockThread: this.#thread() });
+    const r = await this.#client.chat.postMessage({ channel: this.#b.conversationId, thread_ts: this.#b.threadRef, ...am.message, mrkdwn: true }); // outbound: surface reply, edit and upload caption through deliver(); runtime and tracker text through outbound() too
+    markPosted(this.#client, am.mark, this.#b.conversationId, String(r.ts));
     return String(r.ts);
   }
 
   async #update(ref: string, text: string, kind: OutboundKind | null = null): Promise<void> {
-    await this.#client.chat.update({ channel: this.#b.conversationId, ts: ref, ...(await agentMessage(text, { kind, sentThread: this.#b.threadRef, lockThread: this.#thread(), update: true })) }); // outbound: surface reply, edit and upload caption through deliver(); runtime and tracker text through outbound() too
+    const am = await agentMessage(text, { kind, sentThread: this.#b.threadRef, lockThread: this.#thread(), update: true });
+    await this.#client.chat.update({ channel: this.#b.conversationId, ts: ref, ...am.message }); // outbound: surface reply, edit and upload caption through deliver(); runtime and tracker text through outbound() too
+    markPosted(this.#client, am.mark, this.#b.conversationId, ref);
   }
 
   /** A todo or task list: model-written items through the reply rules; nobody holds it, so a deny or approve hides it. */

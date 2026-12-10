@@ -60,20 +60,23 @@ interface Profile {
   secrets: boolean;
   /** Posted as a chat message by a path that can send a markdown block (see slackMessage): raw markdown when the flag is on. */
   blocks?: boolean;
-  /** An agent-authored chat message that carries the identity footnote when the setting is on (see identity-footnote.ts). Declare it on a new chat path to get it. */
-  footnote?: true;
+  /** An agent-authored chat message that carries the identity mark when the setting is on (see identity-mark.ts). Declare it on a new chat path to get it. */
+  identity?: true;
+  /** With the setting on `reaction`, the mark is a reaction added when the message is posted. Declared only where a message is posted, not on an edit. */
+  reaction?: true;
 }
 
 const MESSAGE: Profile = { mrkdwn: true, soul: true, secrets: false };
 const CHAT: Profile = { ...MESSAGE, blocks: true };
-/** A chat message the agent authors: carries the identity footnote when posted inside a thread. */
-const AUTHORED: Profile = { ...CHAT, footnote: true };
+/** A chat message the agent authors: carries the identity mark when posted inside a thread (the footnote text on a post or an edit, the reaction only on a post). */
+const AUTHORED: Profile = { ...CHAT, identity: true, reaction: true };
 const RAW: Profile = { mrkdwn: false, soul: false, secrets: false };
 
 /** Each path's formatting, exactly as it was before the choke point. */
 export const PROFILES: Record<OutboundKind, Profile> = {
   reply: AUTHORED,
-  edit: AUTHORED,
+  // An edit keeps the footnote text (rebuilt with the new text) but adds no reaction: the message has its own already.
+  edit: { ...CHAT, identity: true },
   upload_caption: MESSAGE,
   ephemeral: MESSAGE,
   post_message: AUTHORED,
@@ -263,7 +266,7 @@ export class OutboundRefusal extends Error {
 /** How a post ended. `note` says what happened on the way (held, approved by). */
 export type Delivered = { ok: true; ref?: string; note?: string } | { ok: false; error: string };
 
-/** `notice`: the text is the runtime's own (a waiting or refusal note), not the agent's: no identity footnote. */
+/** `notice`: the text is the runtime's own (a waiting or refusal note), not the agent's: no identity mark. */
 export interface DeliverMeta {
   notice?: boolean;
 }

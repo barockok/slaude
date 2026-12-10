@@ -699,13 +699,14 @@ export const env = {
   slackMarkdownBlocks: (): boolean => ["1", "true", "yes", "on"].includes(opt("SLAUDE_SLACK_MARKDOWN_BLOCKS").trim().toLowerCase()),
   /**
    * An identity mark on the agent's thread messages (`SLAUDE_SLACK_IDENTITY_FOOTNOTE`): `off` (default), `text`
-   * (`on`, `1`, `true` and `yes` mean the same: a line saying "Agent identity" or "1on1 with <person>") or `emoji`
-   * (one emoji: a robot for the agent's own identity, a lock for a thread locked one-on-one, naming nobody).
-   * A small context block added by the posting code, never by the model. Read at post time.
+   * (`on`, `1`, `true` and `yes` mean the same: a small line under the message, an emoji and "Agent identity" or
+   * "1on1 with <person>") or `reaction` (`emoji` means the same: no block, one reaction added to the message after it
+   * is posted, a robot for the agent's own identity, a lock for a thread locked one-on-one, naming nobody). Added by
+   * the posting code, never by the model. Read at post time.
    */
-  slackIdentityFootnote: (): "off" | "text" | "emoji" => {
+  slackIdentityFootnote: (): "off" | "text" | "reaction" => {
     const raw = opt("SLAUDE_SLACK_IDENTITY_FOOTNOTE").trim().toLowerCase();
-    if (raw === "emoji") return "emoji";
+    if (raw === "reaction" || raw === "emoji") return "reaction";
     return ["text", "on", "1", "true", "yes"].includes(raw) ? "text" : "off";
   },
   /** Phase 2: acted runs per channel per hour (`SLAUDE_ENGAGE_ACT_PER_HOUR`, default 12); past it a run decision is a pass. */
