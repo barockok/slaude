@@ -670,6 +670,50 @@ The decision adapter that answers the classify candidates is deployment configur
 | `SLAUDE_SOUL_PARSE_MODEL` | No | `SLAUDE_MODEL` or `claude-haiku-5-5-20251001` | Model `personas migrate` uses to read an old SOUL.md. Defaults to `SLAUDE_MODEL` when set, otherwise `claude-haiku-5-5-20251001`. |
 | `SLAUDE_SOUL_CACHE_DIR` | No | `$SLAUDE_HOME/cache` | Where `personas migrate` and `personas export` keep their cache of a model's reading of an old SOUL.md. Nothing at runtime reads it, so a gateway needs no pod-local cache. |
 
+### What background learning changed <a id="learning-visibility"></a>
+
+Every finished run of a learning pass (`skill-check`, `nightly-review`, `lessons-upkeep`, `quiet-moment`, `skill-review`) says what it changed. The code finds this out, never the model.
+
+- **Skills.** A skill check records the skills its turn wrote with `write_skill` (calls that succeeded). The version numbers come from the skill version log: a skill with version 1 is new, a higher version is updated, shown as `v3->v4`. A write that left the content as it was records no version and does not count. On a node deployment the write reaches the gateway through the skill sync, so a version can appear after the run ends and then the check shows no change.
+- **Pages.** The pages the shared `memoize` tool saved, counted as it saves each one, and the summary page a quiet-moment run writes. The count says saved, not whether the page was new or an update.
+- **Lessons.** The lessons page is read before and after the upkeep run. A line that was not there before counts as added. A line that was rewritten or dropped counts as changed.
+- **Coverage.** A nightly review run covers one person or place. It counts as cut short when turns were left out of an over-long transcript, or when a thread hit the brain's 100 entry timeline limit.
+- **Retired skills.** The weekly skill review reports the skills it retired.
+
+One log line per finished run, with stable `key=value` fields. A run the budget refused did not run and logs no such line.
+
+```
+[background] agent=<id> pass=skill-check outcome=ok cost=0.0912 skills_new=0 skills_updated=1 skills=jira-triage(v3->v4) pages=0
+[background] agent=<id> pass=nightly-review outcome=ok cost=0.1021 skills_new=0 skills_updated=0 pages=3 reviewed=1 cut_short=0
+[background] agent=<id> pass=quiet-moment outcome=ok cost=0.0210 skills_new=0 skills_updated=0 pages=0 changed=none
+```
+
+`changed=none` ends the line of a run that changed nothing. Skill names are cut to letters, digits, dot, dash and underscore before they are logged or shown.
+
+Metrics: `slaude_learning_changes_total{agent,pass,kind}` with `kind` one of `skill_new`, `skill_updated`, `skill_retired`, `page_saved`, `lesson_added`, `lesson_changed` or `none` (a run that changed nothing counts once as `none`), and `slaude_nightly_review_cut_short_total{agent}`.
+
+The summary is stored as a small JSON text in the nullable column `background_runs.changes` (migration 0060), so it survives a restart. `/heartbeat status` reads it. Below the channel lines and the 7 day lines it shows a Learning section for the last day, with a line only for a pass that had a run:
+
+```
+*Learning* (last day): 22 skill checks, 2 skills changed (jira-triage v4, ngmis-query new), $2.07
+Nightly review: 20 people and places, 14 pages saved, 3 cut short, $1.58
+Lessons upkeep: 1 added, $0.02
+```
+
+The skill list shows at most five names, then "and N more". Quiet moments and the skill review get a line of their own when they ran. A failed run is counted as failed on its line. Rows written before this release have no change record and count as runs that changed nothing.
+
+### Restarts <a id="restarts"></a>
+
+On boot the process logs one line that says how the previous one ended:
+
+```
+[slaude] started 0.47.0 role=gateway; previous process ended: SIGTERM at 2026-12-10T06:00:00.000Z
+```
+
+The value is the signal name, `clean` (a normal exit), `exit-<code>` (an exit with a failure code) or `unknown`. `unknown` means no marker was left: a crash, an out-of-memory kill or the loss of a node. It also shows when `$SLAUDE_HOME` does not survive the restart, as with an empty directory on each pod. On shutdown the process logs `received <signal>` first. The marker is the file `$SLAUDE_HOME/.last-exit`, written synchronously at shutdown and read and removed at the next boot. A write that fails never delays the shutdown.
+
+Every role that serves metrics exposes `process_start_time_seconds`, the start time of the process in Unix seconds. A change of that value between scrapes is a restart.
+
 ### Domain records <a id="domain-records"></a>
 
 The gateway keeps records for users, the identities bound to them and
@@ -875,6 +919,7 @@ GRAFANA_API_KEY=
 |------|---------------|
 | `~/.slaude/agent.yaml` | The default persona: one file for its identity, access and mandates. Seeded with a starter on first boot of an empty home. See [Persona definition](#soul). |
 | `~/.slaude/.env` | Env file auto-loaded by `src/config/env.ts` (`loadDotenv(paths.env)`) without overriding existing `process.env`. Docker compose also reads `./.env` from the repo root. |
+| `~/.slaude/.last-exit` | How the last process ended (signal and time), written at shutdown and removed at the next boot. See [Restarts](#restarts). |
 | `~/.slaude/.mcp.json` | External MCP servers. Mounted into the container at `/data/.mcp.json` (discovered via session cwd parent chain). See [External MCP](#external-mcp). |
 | `~/.slaude/slaude.json` | Dependency manifest — plugins, skills, knowledge bases. See [Manifests](#manifests). |
 | `~/.slaude/slaude.lock` | Pinned shas for every manifest entry. See [Manifests](#manifests). |
