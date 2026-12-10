@@ -10,7 +10,7 @@ const SECRET_PATTERNS: RegExp[] = [
   /(api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|token|secret|password|passwd|pwd)\s*[:=]\s*\S+/gi,
   /\b(?:sk|pk|rk)-[A-Za-z0-9]{8,}/g, // sk-… style provider keys
   /\bgh[oprsu]_[A-Za-z0-9]{20,}/g, // github tokens
-  /\bxox[baprs]-[A-Za-z0-9-]{10,}/g, // slack tokens
+  /\b(?:xoxe\.)?(?:xox[baprse]|xapp)-[A-Za-z0-9-]{10,}/g, // slack tokens, rotating (xoxe.) and app-level (xapp-) included
   /\bglpat-[A-Za-z0-9_-]{10,}/g, // gitlab PAT
   /\bAKIA[0-9A-Z]{12,}/g, // aws access key id
   /\bAIza[0-9A-Za-z._-]{20,}/g, // google api key
