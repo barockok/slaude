@@ -230,6 +230,7 @@ export async function runSkillReview(r: AgentGroup & { slot: string; signal?: Ab
       scope: { kind: "agent" },
       prompt,
       extraTools: reviewTools(ctx),
+      report: () => (ctx.retired.length > 0 ? { retired: ctx.retired.map((x) => x.slug) } : {}),
       ...(r.signal ? { signal: r.signal } : {}),
     },
     deps.runner,

@@ -273,6 +273,7 @@ describe("runQuietMoment", () => {
     expect(a!.summarizedAt).toBe(a!.lastTurnAt);
     const runs = await Runs.listBetween(AGENT, "2026-10-26", "2026-10-26");
     expect(runs.map((r) => [r.pass, r.scope, r.outcome])).toEqual([["quiet-moment", "user:U0ALICE", "ok"]]);
+    expect(runs[0]!.changes).toMatchObject({ pages: 1, pageSlugs: [conversationSummarySlug(sid)] });
   });
 
   test("a channel thread is reviewed in agent scope and its summary lands in the agent slice", async () => {
