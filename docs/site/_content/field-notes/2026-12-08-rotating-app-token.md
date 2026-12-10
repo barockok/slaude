@@ -12,7 +12,7 @@ date: 2026-12-08
 
 Slack lets an app turn on token rotation for its app-level tokens. The switch is one way: Slack does not let it be turned off. An app-level token is then no longer a long-lived `xapp-` value but a pair, an `xoxe.xapp-` access token that expires 12 hours after issue and a single-use `xoxe-1-` refresh token.
 
-slaude read one static `SLACK_APP_TOKEN` and passed it to Bolt. A rotating token works that way only until it lapses. After that the next `apps.connections.open` answers `invalid_auth`, which the Socket Mode client treats as unrecoverable, and a restart exits at boot with the same error. So an app with rotation on could not be run for more than 12 hours.
+slaude read one static `SLACK_APP_TOKEN` and passed it to Bolt. A rotating token works that way only until it lapses. After that every `apps.connections.open` answers `token_expired`. The Socket Mode client treats that as recoverable and retries without end, so the process stays up and looks healthy while no event reaches it, and a restart does the same. So an app with rotation on could not be run for more than 12 hours.
 
 ## What the refresh looks like
 
@@ -26,6 +26,7 @@ Slack keeps the previous access token valid until its own expiry (an app-level t
 - **Refuse the boot when the file cannot be written, before redeeming.** Redeeming first and failing to store after would leave the next boot with a dead pair and no way back except a new token from the Slack app settings. A probe write comes first. A write that fails later (the volume went read-only mid-run) keeps the new pair in memory and says so loudly.
 - **Refresh at first boot.** A token from the environment carries no expiry, so the first boot refreshes once to learn it. After that the stored expiry decides.
 - **A failed refresh never stops the gateway.** The current token stays in use and the refresh is retried with a capped backoff. If the token really has lapsed, Slack says so on the next connection, which is the same failure as before this change.
+- **A lapsed token heals at the next retry.** Because the Socket Mode client keeps retrying on `token_expired`, and the interceptor refreshes a due token before every `apps.connections.open`, a process that somehow ends up on an expired token reconnects by itself once a refresh succeeds.
 - **One process.** Two processes on one pair would spend each other's refresh tokens. The state is a file, not a database row, and there is no lock: a rotating token is for a single socket-mode process. HTTP mode does not use an app-level token at all.
 
 ## Handing the token to Bolt
@@ -43,5 +44,5 @@ The secret redaction pattern for Slack tokens matched `xox[baprs]-` only. It now
 
 ## Open
 
-- Not run against a real rotating token. In particular, what Slack does to an open websocket when its access token expires is not documented; the design does not depend on it, because the client reconnects with the current token either way.
+- The refresh has not been run end to end against Slack from inside the gateway. Seen with a static setup on a rotating token: the open websocket outlived the access token by roughly an hour, then dropped, and every reconnect answered `token_expired`. The design does not depend on that timing, because the client reconnects with the current token either way.
 - A rotating token on more than one gateway replica is unsupported. It would need the pair in the shared database with a lock around the refresh.
