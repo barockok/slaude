@@ -770,3 +770,59 @@ describe("/heartbeat status with channel wakes", () => {
     expect(t).toContain("failures in a row: 2");
   });
 });
+
+describe("the thread block of the wake prompt", () => {
+  const ORIGINAL_SHA256 = "37c129616de2c0e486b95388014271ed59d94d347166b15a332dd3bda2b15471";
+  const afterThreads = () => delete process.env.SLAUDE_CHANNEL_THREADS;
+
+  test("the template without its thread slot is the text it was before, byte for byte", async () => {
+    const { createHash } = await import("node:crypto");
+    const { readFileSync } = await import("node:fs");
+    const text = readFileSync(new URL("../../src/background/prompts/channel-wake.md", import.meta.url), "utf8");
+    expect(text).toContain("{{THREADS}}");
+    expect(createHash("sha256").update(text.replace("{{THREADS}}", "")).digest("hex")).toBe(ORIGINAL_SHA256);
+  });
+
+  test("legacy: the rendered prompt has no thread text at all", async () => {
+    const h = harness();
+    await runChannelWakes(group, h.deps);
+    const e = h.sent[0]!.envelope;
+    expect(e).not.toContain("thread_status");
+    expect(e).not.toContain("hand_over_thread");
+    expect(e).not.toContain("{{");
+    expect(e.endsWith("Set next_check_at to when something next needs you.\n</runtime-check>")).toBe(true);
+  });
+
+  test("off adds nothing either", async () => {
+    process.env.SLAUDE_CHANNEL_THREADS = "off";
+    try {
+      const h = harness();
+      await runChannelWakes(group, h.deps);
+      expect(h.sent[0]!.envelope).not.toContain("hand_over_thread");
+    } finally {
+      afterThreads();
+    }
+  });
+
+  test("own adds the block, once, and keeps the rest", async () => {
+    const legacy = harness();
+    await runChannelWakes(group, legacy.deps);
+    process.env.SLAUDE_CHANNEL_THREADS = "own";
+    try {
+      await db.run("DELETE FROM channel_wake_state");
+      await db.run("DELETE FROM background_runs");
+      const h = harness();
+      await runChannelWakes(group, h.deps);
+      const e = h.sent[0]!.envelope;
+      expect(e.match(/hand_over_thread/g)!.length).toBeGreaterThan(0);
+      expect(e).toContain("thread_status");
+      expect(e).toContain("never post a thread topic at the root");
+      expect(e).not.toMatch(/\p{Extended_Pictographic}|—/u);
+      const { threadsBlock } = await import("../../src/proactive/channel-wake");
+      expect(e.replace(threadsBlock("own"), "")).toBe(legacy.sent[0]!.envelope);
+      expect(e.endsWith("</runtime-check>")).toBe(true);
+    } finally {
+      afterThreads();
+    }
+  });
+});
