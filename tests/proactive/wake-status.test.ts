@@ -216,11 +216,11 @@ describe("/heartbeat status: thread hand-overs", () => {
     expect(t).toContain("proactive $0.75 of $3.00");
   });
   test("a note cannot inject a tag or a mention, and a long list is cut", async () => {
-    await handover("1.1", "<!channel> look <@U0ATTACKER> " + "x".repeat(300), 0, "ok");
+    await handover("1.1", "<!channel> look <@U0EVIL> " + "x".repeat(300), 0, "ok");
     for (let i = 2; i <= 7; i++) await handover(`1.${i}`, `n${i}`, 0, "ok", NOW.getTime() - i * 1000);
     const t = await status();
     expect(t).not.toContain("<!channel>");
-    expect(t).not.toContain("<@U0ATTACKER>");
+    expect(t).not.toContain("<@U0EVIL>");
     expect(t).toContain("and 2 more");
   });
 });
