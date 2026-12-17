@@ -5,6 +5,7 @@
 import { env } from "../config/env";
 import * as ChannelWake from "../db/channel-wake-state";
 import { m as metric } from "../metrics";
+import { drainHandovers } from "./thread-handover-fire";
 import { settleWake, type WakeOutcome } from "./wake-gate";
 
 /** What the query's result said, when it reached one. */
@@ -15,6 +16,9 @@ export interface WakeStats {
 }
 
 export async function settleWakeRun(a: { agentId: string; runId?: string; scope?: string; outcome: string; costUsd: number; stats?: WakeStats; now: number }): Promise<void> {
+  // The wake's turn has ended, whatever the outcome (a result, a cap, a failure, or a lost finish the stale sweep
+  // closed): whatever it queued for its threads goes out now, one at a time, and never holds this settling up.
+  if (a.runId) void drainHandovers(a.runId);
   const labels = { agent: a.agentId };
   metric.wakeCostUsd.observe(a.costUsd, labels);
   if (a.stats?.turns !== undefined) metric.wakeTurns.observe(a.stats.turns, labels);

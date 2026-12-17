@@ -46,6 +46,10 @@ export function wakeAllows(server: string, tool: string): boolean {
 export const wakeRefusal = (tool: string): string =>
   `refused: ${tool} is not available when you woke on your own, because nobody is in this turn. To reach someone, use proactive_post; to follow up on a post you made, use post_message with its thread_ts.`;
 
+/** What a fired thread hand-over's turn is told when a call needs an approval: nobody is in the turn to give one. */
+export const handoverRefusal = (tool: string): string =>
+  `refused: ${tool} needs an approval, and nobody is in this turn to give one. Say in this thread what you propose and a person can answer it.`;
+
 /** The tools that only mean something in a wake: a normal session is refused them. */
 export const WAKE_ONLY_TOOL_IDS: readonly string[] = ["proactive_post", "finish_round", "thread_status", "hand_over_thread"].map((t) => `mcp__${runtimeContract.server}__${t}`);
 
