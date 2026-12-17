@@ -32,6 +32,7 @@ import { emitAudit } from "../audit/emit";
 import { getPersonaRegistry } from "../persona/registry";
 import type { Proposal } from "../db/proposals";
 import { redactSecrets } from "../gateway/core/status-text";
+import { markPosted } from "../gateway/slack/identity-mark";
 import { outboundSync } from "../gateway/slack/outbound";
 import { clientForApp, type AppRef, type Transport } from "../gateway/core/transport";
 import type { GateInput } from "../knowledge/gated-dispatch";
@@ -52,7 +53,7 @@ export type Block = Record<string, any>;
 /** Slack message metadata (a marker only; the database is the source of truth). */
 export type MessageMetadata = { event_type: string; event_payload: Record<string, unknown> };
 
-export type CardPost = (msg: { channel: string; app?: AppRef; text: string; blocks: Block[]; metadata?: MessageMetadata }) => Promise<{ channel?: string; ts?: string } | void>;
+export type CardPost = (msg: { channel: string; app?: AppRef; text: string; blocks: Block[]; metadata?: MessageMetadata; react?: string }) => Promise<{ channel?: string; ts?: string } | void>;
 
 export const NO_APP_REFUSAL = "refused: on a multi-app gateway a card goes out only as a named Slack app (app id and team)";
 
@@ -81,10 +82,13 @@ export function cardPoster(t: Pick<Transport, "client" | "clientFor" | "apps">):
     })) as
       | { channel?: unknown; ts?: unknown }
       | undefined;
-    return {
+    const out = {
       ...(typeof r?.channel === "string" ? { channel: r.channel } : {}),
       ...(typeof r?.ts === "string" ? { ts: r.ts } : {}),
     };
+    // The proactive mark's reaction form: one reaction on the posted message, never awaited, errors swallowed.
+    if (msg.react) markPosted(clientForApp(t, msg.app) as never, { form: "reaction", name: msg.react }, out.channel ?? msg.channel, out.ts);
+    return out;
   };
 }
 

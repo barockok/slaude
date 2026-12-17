@@ -15,6 +15,11 @@
  * root cannot be locked; a DM's reply threads can). The identity is the lock of the thread the session runs in
  * (`one_on_one_locks`), read at post time by channel and thread; a message posted into another thread
  * (post_message) still carries the session's identity.
+ *
+ * The proactive mark is its sibling (`proactiveMarkFor`): a message sent through the proactive path (a wake's
+ * `proactive_post`, a heartbeat post, the DM to the manager) says it is proactive, with the same setting and the
+ * same two forms (`:zap: Proactive message`, or a `zap` reaction). It is for exactly the messages the identity
+ * mark skips (a root, a DM root), needs no thread or lock, and replaces the identity mark: never both.
  */
 import { env } from "../../config/env";
 import * as OneOnOne from "../../db/one-on-one";
@@ -30,6 +35,11 @@ export const AGENT_FOOTNOTE = `${AGENT_EMOJI} Agent identity`;
 /** The reaction names of the reaction form (no colons). */
 export const AGENT_REACTION = "robot_face";
 export const LOCKED_REACTION = "lock";
+
+/** The proactive mark: a footnote text, or the reaction name (no colons). */
+export const PROACTIVE_EMOJI = ":zap:";
+export const PROACTIVE_FOOTNOTE = `${PROACTIVE_EMOJI} Proactive message`;
+export const PROACTIVE_REACTION = "zap";
 
 /** What the runtime adds to one message: nothing, a footnote string, or the name of a reaction. */
 export type IdentityMark = { form: "none" } | { form: "footnote"; text: string } | { form: "reaction"; name: string };
@@ -86,6 +96,16 @@ export async function identityMarkFor(kind: OutboundKind, sentThread: string | n
     }
     return NONE;
   }
+}
+
+/**
+ * The mark for a message sent through the proactive path (`kind` declares `proactive`): a footnote or a `zap`
+ * reaction by the setting, none when it is off. No thread, lock or lookup is involved.
+ */
+export function proactiveMarkFor(kind: OutboundKind): IdentityMark {
+  const mode = env.slackIdentityFootnote();
+  if (mode === "off" || !PROFILES[kind].proactive) return NONE;
+  return mode === "reaction" ? { form: "reaction", name: PROACTIVE_REACTION } : { form: "footnote", text: PROACTIVE_FOOTNOTE };
 }
 
 /**

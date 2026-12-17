@@ -10,13 +10,14 @@ import { __clearGuardrailsForTests, applyGuardrailChange } from "../src/db/guard
 import { __resetGuardrailSnapshotsForTests, refreshGuardrails } from "../src/guardrails/snapshot";
 import * as OneOnOne from "../src/db/one-on-one";
 import { FOOTNOTE_BLOCK_ID, MARKDOWN_BLOCK_MAX, SECTION_TEXT_MAX, SLACK_MAX_TEXT, slackMessage, slackMessageChunks } from "../src/gateway/slack/format";
-import { AGENT_FOOTNOTE, __resetIdentityMarkWarningsForTests, __settleIdentityReactionsForTests, identityFootnote, identityMarkFor, identityReaction } from "../src/gateway/slack/identity-mark";
+import { cardPoster } from "../src/background/proposal-cards";
+import { AGENT_FOOTNOTE, PROACTIVE_FOOTNOTE, PROACTIVE_REACTION, __resetIdentityMarkWarningsForTests, __settleIdentityReactionsForTests, identityFootnote, identityMarkFor, identityReaction, proactiveMarkFor } from "../src/gateway/slack/identity-mark";
 import { __resetHeldDecisionsForTests, deliver, PROFILES, setOutboundApprover, type OutboundKind } from "../src/gateway/slack/outbound";
 import { messageToText } from "../src/gateway/slack/message-text";
 import { onProactiveReaction } from "../src/proactive/feedback";
 import { SlackSurface } from "../src/gateway/slack/surface";
 import { slackHandlers, type SlackContext } from "../src/gateway/slack/mcp-tools";
-import { sendProactive, type ProactivePostArgs, type ProactivePostContext } from "../src/proactive/post";
+import { proactiveBody, sendProactive, type ProactivePostArgs, type ProactivePostContext } from "../src/proactive/post";
 import { fakeBrain } from "./memory/fake-brain";
 import { ensureGuardrailKeyForPg } from "./guardrails/helpers";
 import type { SessionBinding } from "../src/gateway/core/surface";
@@ -158,7 +159,7 @@ describe("profiles", () => {
     expect(await identityMarkFor("reply", "1.1", T)).toEqual({ form: "footnote", text: AGENT_FOOTNOTE });
     expect(await identityMarkFor("edit", "1.1", T)).toEqual({ form: "footnote", text: AGENT_FOOTNOTE });
     expect(await identityMarkFor("runtime", "1.1", T)).toEqual({ form: "none" });
-    expect(await identityMarkFor("proactive_post", "1.1", T)).toEqual({ form: "none" });
+    expect(await identityMarkFor("proactive_post", "1.1", T)).toEqual({ form: "none" }); // a proactive post never also gets the identity mark
     expect(await identityMarkFor("canvas", "1.1")).toEqual({ form: "none" });
   });
   test("reaction mode: a robot for the agent's own identity, a lock for a locked thread, no footnote, none on an edit", async () => {
@@ -342,7 +343,7 @@ describe("post_message", () => {
 });
 
 describe("proactive post", () => {
-  const args = (): ProactivePostArgs => ({ audience: "channel", recipient: "C0CHAN", topic: "t", text: "all clear", evidence: "page-slug" }) as ProactivePostArgs;
+  const args = (n = 0): ProactivePostArgs => ({ audience: "channel", recipient: `C0CHAN${n}`, topic: `t${n}`, text: "all clear", evidence: "page-slug" }) as ProactivePostArgs;
   const ctx = (sink: any[]): ProactivePostContext => ({
     agentId: "U0AGENT",
     personaId: "default",
@@ -353,17 +354,79 @@ describe("proactive post", () => {
     timeZone: "UTC",
     config: () => ({ enabled: true, quietHours: null, maxPerPersonPerDay: 50, cooldownHours: 0, highest: "act" }),
   });
-  test("posts at the root, so it never carries a footnote, even with the setting on", async () => {
-    process.env[FOOT] = "on";
+  test("text form: a root post carries the proactive footnote and nothing else", async () => {
+    process.env[FOOT] = "text";
     const sink: any[] = [];
-    const r = await sendProactive(args(), ctx(sink), { posts: 0 });
+    const r = await sendProactive(args(1), ctx(sink), { posts: 0 });
     expect(r.ok).toBe(true);
-    expect(sink[0].blocks).toEqual([{ type: "section", text: { type: "mrkdwn", text: "all clear" } }]);
     expect(sink[0].text).toBe("all clear");
+    expect(sink[0].blocks).toEqual([{ type: "section", text: { type: "mrkdwn", text: "all clear" } }, ctxBlock(":zap: Proactive message")]);
+    expect(sink[0].react).toBeUndefined();
+  });
+  test("text form with markdown blocks: markdown block then the footnote", async () => {
+    process.env[FOOT] = "text";
+    process.env[MD] = "1";
+    const sink: any[] = [];
+    await sendProactive(args(2), ctx(sink), { posts: 0 });
+    expect(sink[0].blocks).toEqual([{ type: "markdown", text: "all clear" }, ctxBlock(PROACTIVE_FOOTNOTE)]);
+  });
+  test("text form: the DM to the manager carries it too, and never the identity footnote", async () => {
+    process.env[FOOT] = "text";
+    const sink: any[] = [];
+    const r = await sendProactive({ audience: "manager", recipient: "U0MGR", topic: "m-dm", text: "a note", evidence: "page-slug" } as ProactivePostArgs, ctx(sink), { posts: 0 });
+    expect(r.ok).toBe(true);
+    const foots = sink[0].blocks.filter((b: any) => b.type === "context");
+    expect(foots).toEqual([ctxBlock(":zap: Proactive message")]);
+    expect(JSON.stringify(sink[0])).not.toContain("robot_face");
+  });
+  test("text too long for a block form: an italic last line and no blocks, the identity footnote's fallback", () => {
+    const long = "x".repeat(SECTION_TEXT_MAX + 1);
+    const b = proactiveBody(long, PROACTIVE_FOOTNOTE);
+    expect(b.text).toBe(`${long}\n\n:zap: _Proactive message_`);
+    expect(b.blocks).toEqual([{ type: "section", text: { type: "mrkdwn", text: b.text } }]);
+  });
+  test("reaction form: payload identical to setting off, with the reaction asked for", async () => {
+    const off: any[] = [];
+    await sendProactive(args(3), ctx(off), { posts: 0 });
+    process.env[FOOT] = "reaction";
+    const on: any[] = [];
+    await sendProactive(args(90), ctx(on), { posts: 0 });
+    const { react, ...rest } = on[0];
+    expect(react).toBe("zap");
+    const same = (m: any) => JSON.stringify({ ...m, channel: "x", metadata: undefined });
+    expect(same(rest)).toBe(same(off[0]));
+  });
+  test("cardPoster adds the reaction after the post with the client that posted, not awaited, errors swallowed, payload unchanged", async () => {
+    const calls: any[] = [];
+    const reacts: any[] = [];
+    const client: any = {
+      chat: { postMessage: async (a: any) => (calls.push(a), { channel: a.channel, ts: "9.9" }) },
+      reactions: { add: async (a: any) => (reacts.push(a), Promise.reject({ data: { error: "already_reacted" } })) },
+    };
+    const post = cardPoster({ client } as any);
+    await post({ channel: "C0CHAN", text: "t", blocks: [], react: PROACTIVE_REACTION });
+    await post({ channel: "C0CHAN", text: "t", blocks: [] });
+    await settle();
+    expect(reacts).toEqual([{ channel: "C0CHAN", timestamp: "9.9", name: "zap" }]);
+    expect(calls[0]).toEqual(calls[1]);
+  });
+  test("setting off: no footnote, no reaction", async () => {
+    const sink: any[] = [];
+    await sendProactive(args(4), ctx(sink), { posts: 0 });
+    expect(sink[0].react).toBeUndefined();
+    expect(JSON.stringify(sink[0].blocks)).not.toContain("zap");
+  });
+  test("the mark decision follows the setting and the kind", () => {
+    expect(proactiveMarkFor("proactive_post")).toEqual({ form: "none" });
+    process.env[FOOT] = "text";
+    expect(proactiveMarkFor("proactive_post")).toEqual({ form: "footnote", text: ":zap: Proactive message" });
+    expect(proactiveMarkFor("reply")).toEqual({ form: "none" });
+    process.env[FOOT] = "reaction";
+    expect(proactiveMarkFor("proactive_post")).toEqual({ form: "reaction", name: "zap" });
   });
   test("setting off: the section alone", async () => {
     const sink: any[] = [];
-    const r = await sendProactive({ ...args(), recipient: "C0OTHER", topic: "other", text: "still clear" }, ctx(sink), { posts: 0 });
+    const r = await sendProactive({ ...args(91), text: "still clear" }, ctx(sink), { posts: 0 });
     expect(r.ok).toBe(true);
     expect(sink[0].blocks).toEqual([{ type: "section", text: { type: "mrkdwn", text: "still clear" } }]);
   });
@@ -373,6 +436,9 @@ describe("inbound text", () => {
   test("the footnote block is skipped; a message that is only a footnote is empty", () => {
     expect(messageToText({ text: "hello", blocks: [{ type: "section", text: { type: "mrkdwn", text: "hello" } }, AGENT] })).toBe("hello");
     expect(messageToText({ text: "", blocks: [AGENT] })).toBe("");
+    const zap = ctxBlock(PROACTIVE_FOOTNOTE);
+    expect(messageToText({ text: "hello", blocks: [{ type: "section", text: { type: "mrkdwn", text: "hello" } }, zap] })).toBe("hello");
+    expect(messageToText({ text: "", blocks: [zap] })).toBe("");
     expect(messageToText({ blocks: [{ type: "context", elements: [{ type: "mrkdwn", text: "other note" }] }] })).toBe("other note");
   });
 });
@@ -475,7 +541,7 @@ describe("the reaction form", () => {
     for (const md of [undefined, "1"]) expect(await run("reaction", md)).toBe(await run(undefined, md));
   });
 
-  test("none at a root, on runtime text and trackers, on an edit, or from a proactive post", async () => {
+  test("no identity mark at a root, on runtime text and trackers, or on an edit; a proactive post gets only its own", async () => {
     await lockThread();
     const { client, reacts } = recorder();
     await new SlackSurface(client, { ...binding(), threadRef: undefined }).reply({ text: "at root" });
@@ -502,7 +568,9 @@ describe("the reaction form", () => {
     expect(proactive).toMatchObject({ ok: true });
     await settle();
     expect([...reacts, ...r.reacts]).toEqual([]);
+    // a proactive post is marked by its own mark (zap, via the poster), never by the identity reaction
     expect(sink[0].blocks).toEqual([{ type: "section", text: { type: "mrkdwn", text: "all quiet here" } }]);
+    expect(sink[0].react).toBe("zap");
   });
 
   test("a streamed reply (posted once, edited many times) is reacted to once, after the first post", async () => {

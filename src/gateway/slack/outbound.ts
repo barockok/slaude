@@ -64,6 +64,8 @@ interface Profile {
   identity?: true;
   /** With the setting on `reaction`, the mark is a reaction added when the message is posted. Declared only where a message is posted, not on an edit. */
   reaction?: true;
+  /** A proactive message (the wake's or heartbeat's own post, the manager DM): carries the proactive mark when the setting is on, at a root too (see identity-mark.ts). Never also the identity mark. */
+  proactive?: true;
 }
 
 const MESSAGE: Profile = { mrkdwn: true, soul: true, secrets: false };
@@ -83,7 +85,7 @@ export const PROFILES: Record<OutboundKind, Profile> = {
   runtime: CHAT,
   // A proactive post is chat text like a reply: raw markdown stays for a markdown block when the flag is on
   // (see proactiveBody), and becomes mrkdwn otherwise. The restraint checks run on this converted text.
-  proactive_post: { mrkdwn: true, soul: false, secrets: true, blocks: true },
+  proactive_post: { mrkdwn: true, soul: false, secrets: true, blocks: true, proactive: true },
   // Escaped and clipped by the card after this.
   proposal_preview: { mrkdwn: false, soul: false, secrets: true },
   canvas: RAW,
