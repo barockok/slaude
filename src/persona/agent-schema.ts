@@ -38,6 +38,7 @@ export const DESCRIPTION_MAX = 2000;
 /** The one `session` value there is. */
 export const SESSION_VALUES = ["channel"] as const;
 export const ENGAGE_LEVELS = ["mention", "addressed", "contribute"] as const;
+export const THREADS_MODES = ["legacy", "own", "off"] as const;
 export const ENGAGE_MODES = ["shadow", "on"] as const;
 
 const NO_VALUE = "has no value: list entries, write [] for none, or remove the key for all";
@@ -247,6 +248,17 @@ const channelEntry = z
           .int("must be a non-negative whole number")
           .min(0, "must be a non-negative whole number")
           .describe("Estimated size, in tokens, at which this channel's long-lived session is tidied by compaction (the hard threshold is twice this value). 0 switches compaction off for this channel. Leave the key out for the deployment default (SLAUDE_CHANNEL_COMPACT_TOKENS). Only has an effect where SLAUDE_CHANNEL_COMPACT is on or shadow. Example: 80000"),
+      ),
+      threads: optional(
+        engageEnum(THREADS_MODES, "legacy, own or off").describe("How the channel wake treats threads in this channel: legacy (today's behaviour; the default), own (the wake never works a thread topic itself and hands the thread to its own session), or off (the wake ignores threads). Leave the key out for the deployment default (SLAUDE_CHANNEL_THREADS, itself legacy unless set). Example: own")
+),
+      threadsQuietMinutes: optional(
+        z
+          .number(typeMessage({ other: "must be a whole number from 1 to 1440" }))
+          .int("must be a whole number from 1 to 1440")
+          .min(1, "must be a whole number from 1 to 1440")
+          .max(1440, "must be a whole number from 1 to 1440")
+          .describe("How many minutes a thread must have been quiet before the wake may hand it over to its own session (only used where threads is own). Leave the key out for the deployment default (SLAUDE_THREAD_HANDOVER_QUIET_MINUTES, itself 30 unless set). Example: 45"),
       ),
       engage: optional(engageSchema.describe("Whether the agent takes part in this channel without an @mention, and whether that is live or only logged. Leave the key out for the deployment default at shadow.")),
     },

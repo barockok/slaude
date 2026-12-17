@@ -57,6 +57,13 @@ export const ChannelCompactSchema = z.object({
   compactAt: z.number().int().min(0),
 });
 
+/** Per-channel thread handling from agent.yaml `channels.<ref>.threads` and `threadsQuietMinutes`. */
+export const ChannelThreadsSchema = z.object({
+  channel: z.string().regex(/^[CGD][A-Z0-9]+$/),
+  threads: z.enum(["legacy", "own", "off"]).optional(),
+  quietMinutes: z.number().int().min(1).max(1440).optional(),
+});
+
 /** A sub-mandate for a kind of place, from a `## Scope dm|public|trusted` block. */
 export const ScopeMandateSchema = z.object({
   scope: z.enum(["dm", "public", "trusted"]),
@@ -175,6 +182,8 @@ export const SoulDataSchema = z.object({
   channelEngage: z.array(ChannelEngageSchema).default([]),
   /** Per-channel `compactAt` settings (agent.yaml only). Empty = every channel at the deployment threshold. */
   channelCompact: z.array(ChannelCompactSchema).default([]),
+  /** Per-channel `threads` and `threadsQuietMinutes` settings (agent.yaml only). Empty = every channel at the deployment default. */
+  channelThreads: z.array(ChannelThreadsSchema).default([]),
   /**
    * Extra names the persona answers to (agent.yaml `aliases`), NFKC-normalised.
    * Reading is lenient: a stored list that fails the alias rules (an older or
@@ -205,6 +214,7 @@ export const SoulDataStrictSchema = SoulDataSchema.extend({
 
 export type ApproverEntry = z.infer<typeof ApproverEntrySchema>;
 export type ChannelEngage = z.infer<typeof ChannelEngageSchema>;
+export type ChannelThreads = z.infer<typeof ChannelThreadsSchema>;
 export type ChannelCompact = z.infer<typeof ChannelCompactSchema>;
 export type ChannelOverride = z.infer<typeof ChannelOverrideSchema>;
 export type ScopeMandate = z.infer<typeof ScopeMandateSchema>;

@@ -581,6 +581,35 @@
                         ],
                         "description": "Estimated size, in tokens, at which this channel's long-lived session is tidied by compaction (the hard threshold is twice this value). 0 switches compaction off for this channel. Leave the key out for the deployment default (SLAUDE_CHANNEL_COMPACT_TOKENS). Only has an effect where SLAUDE_CHANNEL_COMPACT is on or shadow. Example: 80000"
                       },
+                      "threads": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "legacy",
+                              "own",
+                              "off"
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "How the channel wake treats threads in this channel: legacy (today's behaviour; the default), own (the wake never works a thread topic itself and hands the thread to its own session), or off (the wake ignores threads). Leave the key out for the deployment default (SLAUDE_CHANNEL_THREADS, itself legacy unless set). Example: own"
+                      },
+                      "threadsQuietMinutes": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 1440
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "How many minutes a thread must have been quiet before the wake may hand it over to its own session (only used where threads is own). Leave the key out for the deployment default (SLAUDE_THREAD_HANDOVER_QUIET_MINUTES, itself 30 unless set). Example: 45"
+                      },
                       "engage": {
                         "anyOf": [
                           {

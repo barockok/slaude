@@ -13,7 +13,7 @@ import { parse as parseYaml, YAMLParseError } from "yaml";
 import { MANDATE_LINE_MAX, subMandatesOf, type SubMandate } from "../soul/mandate-scope";
 import { env } from "../config/env";
 import { normalizeAlias, aliasIssues } from "./aliases";
-import { SoulDataSchema, type AccessEntry, type ChannelEngage, type ChannelCompact, type AccessRef, type ApproverEntry, type ChannelOverride, type ScopeMandate, type SoulData } from "../soul/data";
+import { SoulDataSchema, type AccessEntry, type ChannelEngage, type ChannelCompact, type ChannelThreads, type AccessRef, type ApproverEntry, type ChannelOverride, type ScopeMandate, type SoulData } from "../soul/data";
 import { channelOf, endsInOpenFence, isCodeFence, parseProactive, parseWindow } from "../soul/proactive";
 import { AgentSchema, BOUNDARY_RE, CHANNEL_ID_RE, DESCRIPTION_MAX, ENVIRONMENT_INLINE_MSG, USER_ID_RE, type AgentFile } from "./agent-schema";
 import { anchored, parseRef, refScheme, SRC } from "../refs/parse";
@@ -286,6 +286,7 @@ export function parseAgentYaml(name: string, text: string): CompiledAgent {
   for (const i of aliasIssues(file.aliases ?? [], name)) fail(i.index === null ? "aliases" : `aliases[${i.index}]`, i.message);
   const channelEngage: ChannelEngage[] = [];
   const channelCompact: ChannelCompact[] = [];
+  const channelThreads: ChannelThreads[] = [];
   const soulData = SoulDataSchema.parse({
     identity: { name, ...(description ? { role: description } : {}) },
     manager: manager ? { userId: manager } : {},
@@ -318,6 +319,9 @@ export function parseAgentYaml(name: string, text: string): CompiledAgent {
     seenChannel.add(channel);
     if (entry?.engage) channelEngage.push({ channel, ...(entry.engage.level ? { level: entry.engage.level } : {}), ...(entry.engage.mode ? { mode: entry.engage.mode } : {}) });
     if (entry?.compactAt != null) channelCompact.push({ channel, compactAt: entry.compactAt });
+    if (entry?.threads != null || entry?.threadsQuietMinutes != null) {
+      channelThreads.push({ channel, ...(entry.threads != null ? { threads: entry.threads } : {}), ...(entry.threadsQuietMinutes != null ? { quietMinutes: entry.threadsQuietMinutes } : {}) });
+    }
     if (authoredChannels.has(channel)) fail(keyPath, "also has a ## Channel section in soul: keep it in one place");
     let settings = "";
     if (entry?.session === "channel") settings += "\n### Session\n- Mode: channel";
@@ -327,6 +331,7 @@ export function parseAgentYaml(name: string, text: string): CompiledAgent {
   // Engage settings are gathered by the channel loop above, after the structure was parsed.
   soulData.channelEngage.push(...channelEngage);
   soulData.channelCompact.push(...channelCompact);
+  soulData.channelThreads.push(...channelThreads);
   if (channelBlocks && endsInOpenFence(soulText)) fail("soul", "ends inside an open code fence, so the channels settings would not be read");
 
   // The global `proactive` key compiles to the `## Proactive` section parseProactive reads.
