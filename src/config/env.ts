@@ -993,6 +993,10 @@ export const env = {
       const n = intAtLeastOne("SLAUDE_THREAD_HANDOVER_QUIET_MINUTES", 30);
       return n <= 1440 ? n : 30;
     },
+    /** Hand-overs one wake may queue (`SLAUDE_THREAD_HANDOVER_MAX_PER_WAKE`, default 2). */
+    maxPerWake: (): number => intAtLeastOne("SLAUDE_THREAD_HANDOVER_MAX_PER_WAKE", 2),
+    /** Hand-overs one agent may claim in a day (`SLAUDE_THREAD_HANDOVER_MAX_PER_DAY`, default 20). */
+    maxPerDay: (): number => intAtLeastOne("SLAUDE_THREAD_HANDOVER_MAX_PER_DAY", 20),
   },
   memory: {
     /**

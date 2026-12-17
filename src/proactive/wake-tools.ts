@@ -150,18 +150,28 @@ export async function proactivePostTool(c: WakeToolContext, a: ProactivePostTool
 /** Messages in a row an agent may leave in a thread with nobody answering: its post and one follow-up. */
 export const MAX_UNANSWERED = 2;
 
-/** How many of the thread's last messages in a row are this agent's. */
-async function unansweredRun(client: WebClient, channel: string, threadTs: string, agentId: string): Promise<number> {
-  const users: unknown[] = [];
+/** Every message of a thread, oldest first (all pages). */
+export async function threadMessages(client: WebClient, channel: string, threadTs: string): Promise<Array<Record<string, unknown>>> {
+  const out: Array<Record<string, unknown>> = [];
   let cursor: string | undefined;
   do {
     const r = await client.conversations.replies({ channel, ts: threadTs, limit: 200, ...(cursor ? { cursor } : {}) });
-    for (const m of r.messages ?? []) users.push(m.user);
+    for (const m of r.messages ?? []) out.push(m as Record<string, unknown>);
     cursor = r.response_metadata?.next_cursor || undefined;
   } while (cursor);
+  return out;
+}
+
+/** How many of the last messages in a row are this agent's, given the authors oldest first. */
+export function agentRunAtEnd(users: readonly unknown[], agentId: string): number {
   let run = 0;
   while (run < users.length && users[users.length - 1 - run] === agentId) run++;
   return run;
+}
+
+/** How many of the thread's last messages in a row are this agent's. */
+export async function unansweredRun(client: WebClient, channel: string, threadTs: string, agentId: string): Promise<number> {
+  return agentRunAtEnd((await threadMessages(client, channel, threadTs)).map((m) => m.user), agentId);
 }
 
 /**
