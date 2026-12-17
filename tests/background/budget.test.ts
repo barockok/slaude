@@ -171,4 +171,13 @@ describe("budget pools", () => {
     await ledger("channel-compact", 1.5, "ok");
     expect(await canStart(SPLIT, "a1", "channel-compact", NOW)).toEqual({ ok: true, estimate: PASS_FLOOR["channel-compact"] });
   });
+
+  test("a hand-over counts in the proactive pool and starts at its floor, never its last cost", async () => {
+    await ledger("thread-handover", 1.98, "ok");
+    expect(await spendLeft(SPLIT, "a1", "heartbeat-wake", NOW)).toBeCloseTo(0.02, 9);
+    expect((await canStart(SPLIT, "a1", "nightly-review", NOW)).ok).toBe(true);
+    await db.run("DELETE FROM background_runs");
+    await ledger("thread-handover", 1.5, "ok");
+    expect(await canStart(SPLIT, "a1", "thread-handover", NOW)).toEqual({ ok: true, estimate: PASS_FLOOR["thread-handover"] });
+  });
 });

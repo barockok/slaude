@@ -997,6 +997,12 @@ export const env = {
     maxPerWake: (): number => intAtLeastOne("SLAUDE_THREAD_HANDOVER_MAX_PER_WAKE", 2),
     /** Hand-overs one agent may claim in a day (`SLAUDE_THREAD_HANDOVER_MAX_PER_DAY`, default 20). */
     maxPerDay: (): number => intAtLeastOne("SLAUDE_THREAD_HANDOVER_MAX_PER_DAY", 20),
+    /** One fired hand-over turn's USD cap (`SLAUDE_THREAD_HANDOVER_MAX_USD`, default 1). 0 turns it off; the day's pool still applies. */
+    maxUsd: (): number => numberAtLeastZero("SLAUDE_THREAD_HANDOVER_MAX_USD", 1),
+    /** One fired hand-over turn's turn cap (`SLAUDE_THREAD_HANDOVER_MAX_TURNS`, default 20). 0 turns it off. */
+    maxTurns: (): number => numberAtLeastZero("SLAUDE_THREAD_HANDOVER_MAX_TURNS", 20),
+    /** One fired hand-over turn's wall clock in minutes (`SLAUDE_THREAD_HANDOVER_MAX_MINUTES`, default 10). 0 turns it off; a node's turn timeout still applies. */
+    maxMinutes: (): number => numberAtLeastZero("SLAUDE_THREAD_HANDOVER_MAX_MINUTES", 10),
   },
   memory: {
     /**

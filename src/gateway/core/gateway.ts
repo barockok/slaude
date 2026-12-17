@@ -1258,7 +1258,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         !(await ignoreGate.shouldDrop(userId, channel, threadTs)) &&
         (await admitAt({ site: "gateway.thread_head.admit", persona: personaId, teamId, userId, channelId: channel, isDM: false, grants: await loadGrants(personaId) })).ok,
       // A hand-over spends from the proactive pool, as a heartbeat turn does.
-      budgetOk: async ({ personaId, agentId, now }) => (await canStart(budgetConfigFor(personaId), agentId, "heartbeat-turn", now)).ok,
+      budgetOk: async ({ personaId, agentId, now }) => (await canStart(budgetConfigFor(personaId), agentId, "thread-handover", now)).ok,
     },
     post: backgroundSlack.post,
     call: brainCall,
