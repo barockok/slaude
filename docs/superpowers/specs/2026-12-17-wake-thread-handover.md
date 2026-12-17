@@ -31,6 +31,16 @@ A per-channel setting, next to `proactive` in the channel block of `agent.yaml` 
 
 Env default for agents with no channel setting: `SLAUDE_CHANNEL_THREADS` (`legacy` | `own` | `off`, default `legacy`).
 
+Quiet time is configurable per channel with a second key, `threadsQuietMinutes` (whole minutes, 1 to 1440), in the same channel block. Resolution order: the channel's value, then `SLAUDE_THREAD_HANDOVER_QUIET_MINUTES`, then 30. A value out of range is a validation error at load, not a silent clamp. Quiet time is read at each guard check, so a change takes effect on the next wake.
+
+```yaml
+channels:
+  - id: slack:channel:C123
+    proactive: { ... }
+    threads: own
+    threadsQuietMinutes: 45
+```
+
 ## Behaviour under `own`
 
 ### The wake's tools
@@ -58,7 +68,7 @@ The wake (the model) judges what is natural: a question nobody answered, a promi
 3. The thread is engaged and the last human author is not ignored or denied (the same checks a normal thread message passes).
 4. The thread is not `/1on1` locked. Locked threads are skipped.
 5. No turn is running or waiting on that session, and in mono mode the shared proactive folder is not held by another thread (the promise path's busy check).
-6. Quiet: the last message is older than `quietMinutes` (default 30, `SLAUDE_THREAD_HANDOVER_QUIET_MINUTES`).
+6. Quiet: the last message is older than the channel's quiet time (`threadsQuietMinutes`, default 30; see Setting).
 7. The run of consecutive agent messages at the end of the thread is below `MAX_UNANSWERED` (2). This is the same bound `wakeThreadRefusal` uses today. It means a silent thread is nudged once, because the nudge itself is the second agent message.
 8. Not already handed over for this stretch: the claim `handover:<session>@<last message ts>` is taken once in `background_slots` (one fire per last message across replicas and restarts). A released claim (fire failed before the turn started) may be taken again.
 9. Per wake: at most `SLAUDE_THREAD_HANDOVER_MAX_PER_WAKE` (default 2).
