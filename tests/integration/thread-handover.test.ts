@@ -130,7 +130,7 @@ describe.skipIf(!armed)("thread hand-over against the real CLI", () => {
 
   /** A thread of this agent in a fresh channel, engaged, whose last message is long past. Returns the channel and the session. */
   async function threadIn(): Promise<{ channel: string; sessionId: string }> {
-    const channel = `C${++channelCounter}`;
+    const channel = `CHO${++channelCounter}`;
     g.threads.set(channel, [
       { ts: THREAD, user: manager, text: "can you check the numbers when the data is back" },
       { ts: LAST_MESSAGE, user: manager, text: "any news on the numbers" },
@@ -193,7 +193,7 @@ describe.skipIf(!armed)("thread hand-over against the real CLI", () => {
     const { paths, ensureHome } = await import("../../src/config/home");
     ensureHome();
     manager = WORLD.manager;
-    const channels = Array.from({ length: 12 }, (_, i) => `C${i + 1}`);
+    const channels = Array.from({ length: 12 }, (_, i) => `CHO${i + 1}`);
     writeSoulFixture({ ...WORLD, trusted: channels });
     appendFileSync(paths.soul, channels.map((ch) => `\n## Channel <#${ch}>\n### Session\n- Mode: channel\n`).join(""));
 
