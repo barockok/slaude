@@ -6,6 +6,10 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { db } from "../../src/db/schema";
 import { claimedAt, claimSlot } from "../../src/db/background-slots";
 import { metrics } from "../../src/metrics";
+import * as Runs from "../../src/db/background-runs";
+import { finishSkillCheck } from "../../src/background/skill-check";
+import { sweepStaleRuns } from "../../src/background/stale-runs";
+import { settleWakeRun } from "../../src/proactive/wake-settle";
 import { drainHandovers, fireHandovers, setHandoverFirer, type FireDeps } from "../../src/proactive/thread-handover-fire";
 import {
   handoverClaimKey,
@@ -280,5 +284,49 @@ describe("drainHandovers", () => {
     });
     handoverQueueFor("run-d").enqueue(item());
     await drainHandovers("run-d");
+  });
+});
+
+describe("what ends a wake run drains its queue", () => {
+  let off: (() => void) | undefined;
+  const fired: string[] = [];
+  beforeEach(async () => {
+    off?.();
+    fired.length = 0;
+    off = setHandoverFirer(async (items) => void fired.push(...items.map((i) => i.threadTs)));
+    await db.run("DELETE FROM background_runs");
+  });
+  test("settling the wake run fires after it, whatever the outcome, and an unrelated run fires nothing", async () => {
+    for (const outcome of ["ok", "stopped-budget", "error"]) {
+      fired.length = 0;
+      handoverQueueFor(`run-${outcome}`).enqueue(item({ threadTs: `t-${outcome}` }));
+      await settleWakeRun({ agentId: AGENT, runId: `run-${outcome}`, outcome, costUsd: 0, now: Date.now() });
+      await Bun.sleep(0);
+      expect(fired).toEqual([`t-${outcome}`]);
+    }
+    fired.length = 0;
+    await settleWakeRun({ agentId: AGENT, runId: "run-unrelated", outcome: "ok", costUsd: 0, now: Date.now() });
+    await Bun.sleep(0);
+    expect(fired).toEqual([]);
+  });
+
+  test("the wake's turn ending through its ledger finish fires; the wake's tool call itself does not", async () => {
+    const day = "2026-12-17";
+    const id = await Runs.start({ agentId: AGENT, pass: "heartbeat-wake", scope: "channel:C0CHAN", day, startedAt: Date.now() });
+    handoverQueueFor(id).enqueue(item({ threadTs: "via-finish" }));
+    // Queued during the wake: nothing yet.
+    await Bun.sleep(0);
+    expect(fired).toEqual([]);
+    await finishSkillCheck({ runId: id, agentId: AGENT, usage: {}, outcome: "error", pass: "heartbeat-wake" });
+    await Bun.sleep(5);
+    expect(fired).toEqual(["via-finish"]);
+  });
+
+  test("a wake that lost its finish: the stale sweep closes it and its queue fires", async () => {
+    const id = await Runs.start({ agentId: AGENT, pass: "heartbeat-wake", scope: "channel:C0CHAN", day: "2026-12-17", startedAt: Date.now() - 3 * 3_600_000 });
+    handoverQueueFor(id).enqueue(item({ threadTs: "via-sweep" }));
+    expect(await sweepStaleRuns(new Date())).toBe(1);
+    await Bun.sleep(5);
+    expect(fired).toEqual(["via-sweep"]);
   });
 });
