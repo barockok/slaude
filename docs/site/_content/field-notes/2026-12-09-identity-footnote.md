@@ -75,3 +75,7 @@ Decisions for the reaction form:
   thread is locked or unlocked later.
 
 The source holds Slack shortcodes, never an emoji character.
+
+## rc.54 addition: the proactive mark
+
+A message the agent sends through the proactive path (a wake's `proactive_post` at a channel root, a heartbeat post, the DM to the manager) says so, with the same setting and the same two forms as the identity mark. `text` adds a `context` block, `:zap: Proactive message`; `reaction` adds one `zap` reaction through `markPosted` (the poster applies it after the post, never awaited, errors dropped) and leaves the payload as it is with the setting off. The posting code adds it in `sendProactive`, never the model. Unlike the identity mark it is not skipped at a root or in a DM root, since those are exactly the proactive posts, and it needs no thread or lock. The `proactive_post` profile declares only this mark, so a proactive message never carries two footnotes. The block reuses the identity footnote's `block_id`, so inbound text skips it, and a text too long for a block form takes the same italic last line fallback in `slackMessage`.

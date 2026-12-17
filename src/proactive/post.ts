@@ -13,6 +13,7 @@
 import { randomUUID } from "node:crypto";
 import type { AppRef } from "../gateway/core/transport";
 import { outbound } from "../gateway/slack/outbound";
+import { proactiveMarkFor } from "../gateway/slack/identity-mark";
 import { slackMessage } from "../gateway/slack/format";
 import { env } from "../config/env";
 import * as Posts from "../db/proactive-posts";
@@ -87,8 +88,8 @@ const slackError = (e: unknown): string | undefined => {
  * markdown block, as for a reply, so tables, headings and links render. Otherwise, or past the block's
  * limit, it is the mrkdwn the outbound choke point already made, in a section block.
  */
-export function proactiveBody(text: string): { text: string; blocks: Block[] } {
-  const m = slackMessage(text, { flag: env.slackMarkdownBlocks() });
+export function proactiveBody(text: string, footnote?: string | null): { text: string; blocks: Block[] } {
+  const m = slackMessage(text, { flag: env.slackMarkdownBlocks(), footnote: footnote ?? null });
   const blocks = (m.blocks as Block[] | undefined) ?? [{ type: "section", text: { type: "mrkdwn", text: m.text } }];
   return { text: m.text, blocks };
 }
@@ -130,12 +131,15 @@ export async function sendProactive(a: ProactivePostArgs, ctx: ProactivePostCont
   }
   // Minted before the post: the message carries it as a marker only.
   const id = randomUUID();
+  // Added here, never by the model; the identity mark is not added too (proactive_post declares only this one).
+  const mark = proactiveMarkFor("proactive_post");
   let posted: Awaited<ReturnType<CardPost>>;
   try {
     posted = await ctx.post({
       channel: recipient,
       ...(ctx.app ? { app: ctx.app } : {}),
-      ...proactiveBody(text),
+      ...proactiveBody(text, mark.form === "footnote" ? mark.text : null),
+      ...(mark.form === "reaction" ? { react: mark.name } : {}),
       metadata: { event_type: "slaude_proactive", event_payload: { post: id } },
     });
   } catch (e) {
