@@ -21,7 +21,7 @@ Thread-specific schedules (a cron-like drill per thread) are a separate, later t
 
 ## Setting
 
-A per-channel setting, next to `proactive` in the channel block of `agent.yaml` (the soul channel block parses the same key): `threads`.
+A per-channel setting, next to `proactive` in the channel block of `agent.yaml` (agent.yaml only; the SOUL.md channel block does not parse it, like `compactAt`): `threads`.
 
 | Value | Behaviour |
 |---|---|
