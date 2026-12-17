@@ -6,6 +6,7 @@ import * as ChannelWake from "../../src/db/channel-wake-state";
 import { parseSlashCommand } from "../../src/gateway/slack/commands";
 import { __setProactiveSoulSource } from "../../src/soul/proactive";
 import { wakeStatusText } from "../../src/proactive/wake-status";
+import { handoverScope } from "../../src/proactive/thread-handover-run";
 
 const NOW = new Date("2026-10-26T12:00:00Z");
 const T = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
@@ -188,5 +189,38 @@ describe("the wake session sweep", () => {
     expect(await Sessions.findById(old.id)).toBeNull();
     expect(await Sessions.findById(real.id)).not.toBeNull();
     expect(await Sessions.findById(fresh.id)).not.toBeNull();
+  });
+});
+
+describe("/heartbeat status: thread hand-overs", () => {
+  async function handover(thread: string, note: string, cost: number, outcome: Runs.RunOutcome | null, at = NOW.getTime()) {
+    const id = await Runs.start({ agentId: "A1", pass: "thread-handover", scope: handoverScope("CONE", thread, note), day: "2026-10-26", startedAt: at });
+    if (outcome) await Runs.finish(id, { tokens: T, costUsd: cost, outcome });
+  }
+  test("none in the last day: no line", async () => {
+    await handover("1.1", "old", 0.1, "ok", NOW.getTime() - 2 * 86_400_000);
+    expect(await status()).not.toContain("Thread hand-overs");
+  });
+  test("a line with the count and cost, then one per hand-over with its thread, note, result and cost", async () => {
+    await handover("1700000000.000100", "they asked for the numbers", 0.25, "ok", NOW.getTime() - 3_600_000);
+    await handover("1700000000.000200", "promise due", 0.5, "stopped-budget", NOW.getTime() - 1_800_000);
+    await handover("1700000000.000300", "still going", 0, null);
+    await handover("1700000000.000400", "refused by budget", 0, "skipped-budget");
+    const t = await status();
+    expect(t).toContain("*Thread hand-overs* (last day): 3 hand-overs, $0.75");
+    expect(t).toContain('<#CONE> thread 1700000000.000100: "they asked for the numbers" (ok, $0.25,');
+    expect(t).toContain('"promise due" (stopped by a cap, $0.50,');
+    expect(t).toContain('"still going" (running, $0.00,');
+    expect(t).not.toContain("refused by budget");
+    // It counts in the proactive pool.
+    expect(t).toContain("proactive $0.75 of $3.00");
+  });
+  test("a note cannot inject a tag or a mention, and a long list is cut", async () => {
+    await handover("1.1", "<!channel> look <@U0ATTACKER> " + "x".repeat(300), 0, "ok");
+    for (let i = 2; i <= 7; i++) await handover(`1.${i}`, `n${i}`, 0, "ok", NOW.getTime() - i * 1000);
+    const t = await status();
+    expect(t).not.toContain("<!channel>");
+    expect(t).not.toContain("<@U0ATTACKER>");
+    expect(t).toContain("and 2 more");
   });
 });

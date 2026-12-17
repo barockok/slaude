@@ -9,6 +9,8 @@ import * as ChannelWake from "../db/channel-wake-state";
 import { env } from "../config/env";
 import { safeName } from "../background/changes";
 import { estimateTokens } from "./channel-compact";
+import { parseHandoverScope } from "./thread-handover-run";
+import { line } from "./post";
 import { channelWakeScope } from "./channel-wake";
 import { channelSessionWakes, wakesSwitchedOff } from "../soul/proactive";
 
@@ -82,6 +84,31 @@ export function learningLines(runs: Runs.BackgroundRun[], nowMs: number): string
   return lines.length === 1 && head === "*Learning* (last day)" ? [] : lines;
 }
 
+const MAX_HANDOVERS_SHOWN = 5;
+const HANDOVER_NOTE_SHOWN = 80;
+
+/** What a hand-over run ended as, in words: the ledger's outcome (a turn that chose to pass ends `ok`). */
+const handoverResult = (r: Runs.BackgroundRun): string => (r.outcome === null ? "running" : r.outcome === "ok" ? "ok" : r.outcome === "stopped-budget" ? "stopped by a cap" : "failed");
+
+/**
+ * The thread hand-overs of the last day, from the ledger's `thread-handover` runs: one summary line and a line per
+ * hand-over (newest first, up to five) with its thread, its note, its result and its cost. The note is the wake's one
+ * line (data), shown on one bounded line with no tag in it. Nothing when there were none.
+ */
+export function handoverLines(runs: Runs.BackgroundRun[], nowMs: number): string[] {
+  const mine = runs.filter((r) => r.pass === "thread-handover" && r.outcome !== "skipped-budget" && r.startedAt >= nowMs - DAY_MS).sort((x, y) => y.startedAt - x.startedAt);
+  if (mine.length === 0) return [];
+  const cost = mine.reduce((n, r) => n + r.costUsd, 0);
+  const out = [`*Thread hand-overs* (last day): ${plural(mine.length, "hand-over")}, ${usd(cost)}`];
+  for (const r of mine.slice(0, MAX_HANDOVERS_SHOWN)) {
+    const t = parseHandoverScope(r.scope);
+    const where = t ? `<#${safeName(t.channel)}> thread ${safeName(t.threadTs)}` : "a thread";
+    out.push(`${where}: "${t ? line(t.note, HANDOVER_NOTE_SHOWN) : ""}" (${handoverResult(r)}, ${usd(r.costUsd)}, ${when(r.startedAt)})`);
+  }
+  if (mine.length > MAX_HANDOVERS_SHOWN) out.push(`and ${mine.length - MAX_HANDOVERS_SHOWN} more`);
+  return out;
+}
+
 export async function wakeStatusText(a: { personaId: string; agentId: string; managerId: string | null; budget: BudgetConfig; now: Date }): Promise<string> {
   const today = localDay(a.now, a.budget.timeZone);
   const runs = await Runs.listBetween(a.agentId, localDay(new Date(a.now.getTime() - WEEK_MS), a.budget.timeZone), today);
@@ -127,6 +154,7 @@ export async function wakeStatusText(a: { personaId: string; agentId: string; ma
     const failed = compactions.filter((r) => r.outcome !== "ok").length;
     lines.push(`Last 7 days: ${compactions.length} compactions, median ${usd(costs[Math.floor(costs.length / 2)]!)}, highest ${usd(costs[costs.length - 1]!)}, ${failed} failed`);
   }
+  lines.push(...handoverLines(runs, a.now.getTime()));
   lines.push(...learningLines(runs, a.now.getTime()));
   return lines.join("\n");
 }
