@@ -3,6 +3,7 @@
  * reaches the session. Code decides whether a wake starts, how much it may spend,
  * and what may reach people. The wake itself is in channel-wake.ts.
  */
+import type { ThreadsMode } from "../soul/threads-mode";
 import { createHash } from "node:crypto";
 import type { CardPost } from "../background/proposal-cards";
 import type { PersonaMandates } from "../background/scheduler";
@@ -18,6 +19,8 @@ export interface WakeRunOptions {
   maxBudgetUsd?: number;
   maxTurns?: number;
   maxMinutes?: number;
+  /** The channel's thread setting. Decides whether the wake is shown the thread tools (only `own`). */
+  threads?: ThreadsMode;
 }
 
 /** A wake refused because a turn started on its channel session since `busy` was asked. Not a failure: nothing ran. */

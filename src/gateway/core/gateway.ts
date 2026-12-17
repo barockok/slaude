@@ -164,6 +164,7 @@ import { notifyTurnFailure } from "../slack/failure-notice";
 import { OAUTH_PASTE_ACTION, OAUTH_PASTE_VIEW, oauthLinkBlocks, oauthPasteModal, readOAuthPasteValue } from "../slack/oauth-paste";
 import { auditFiring } from "../../guardrails/audit";
 import { wakeStatusText } from "../../proactive/wake-status";
+import { handoverQueueFor } from "../../proactive/thread-handover";
 import type { WakeToolDeps } from "../../proactive/wake-tools";
 import { agentIdSync, resolveAgentId } from "../../knowledge/agent-identity";
 import { memory as processMemory } from "../../memory";
@@ -212,7 +213,9 @@ import * as MentionOnly from "../../db/mention-only";
 import { CronScheduler } from "../slack/cron-scheduler";
 import { startCronLeader } from "./cron-leader";
 import { defaultSchedulerDeps, leaderElect, personaManager, startBackgroundScheduler, wakeNow, type SchedulerSlack } from "../../background/scheduler";
+import { canStart } from "../../background/budget";
 import { budgetConfigFor } from "../../background/config";
+import { threadsModeFor } from "../../soul/threads-mode";
 import { cardPoster, registerProposalActions } from "../../background/proposal-cards";
 import { setMergeNoticeSender } from "../../domain/merge-notice";
 import { digestRecipientOf, personaApp } from "../../background/digest";
@@ -1239,7 +1242,22 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     await Sessions.setEngaged(session.id, true);
     if (!session.slack_app_id && post.appId) await Sessions.setSlackApp(session.id, post.appId);
   };
+  /** A turn runs or waits on this thread session: in mono, a turn in flight or the proactive folder held by another thread; with a queue, the session lock or a message waiting. */
+  const sessionBusy = async (session: { id: string }): Promise<boolean> => {
+    if (!queueDispatch) return agent.isTurnInFlight(session.id) || (await agent.folderHeldByOther(session.id));
+    if ((await getRedis().exists(makeKeys().sessionLock(session.id))) > 0) return true;
+    return queueDispatch.turns.hasPending(session.id);
+  };
   const wakeToolDeps: WakeToolDeps = {
+    handoverEnv: {
+      busy: sessionBusy,
+      // The same checks a thread's author passes to be read back: not ignored, and admitted by the persona's grants.
+      authorAllowed: async ({ userId, channel, threadTs, personaId, teamId }) =>
+        !(await ignoreGate.shouldDrop(userId, channel, threadTs)) &&
+        (await admitAt({ site: "gateway.thread_head.admit", persona: personaId, teamId, userId, channelId: channel, isDM: false, grants: await loadGrants(personaId) })).ok,
+      // A hand-over spends from the proactive pool, as a heartbeat turn does.
+      budgetOk: async ({ personaId, agentId, now }) => (await canStart(budgetConfigFor(personaId), agentId, "heartbeat-turn", now)).ok,
+    },
     post: backgroundSlack.post,
     call: brainCall,
     managerId: personaManager,
@@ -1298,7 +1316,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     ctx.requestApproval = target.wake || target.compact
       ? refuseApprovalInWake
       : (req) => approvals.request({ channel: ctx.channel, threadTs: ctx.threadTs, sessionId: session.id, app, ...req, persona: ctx.personaId });
-    if (target.wake) ctx.wake = { runId: run.runId, deps: wakeToolDeps, channelSession: channelId };
+    if (target.wake) ctx.wake = { runId: run.runId, deps: wakeToolDeps, channelSession: channelId, handover: handoverQueueFor(run.runId) };
     ctx.reloadSession = (prompt?) => reloadSession(session.id, prompt);
     noteTurnSender(session.id, ctx);
     // A channel wake runs only with the route to itself. A person's turn on it
@@ -1356,7 +1374,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     dispatch: async (target, envelope, run, caps) => {
       const persona = target.personaId && target.personaId !== "default" ? target.personaId : undefined;
       await dispatchThreadTurn(
-        { teamId: target.teamId, channelId: target.channelId, threadTs: target.threadTs, personaId: persona, userId: target.agentId, appId: target.appId ?? null, channelSession: true, wake: caps },
+        { teamId: target.teamId, channelId: target.channelId, threadTs: target.threadTs, personaId: persona, userId: target.agentId, appId: target.appId ?? null, channelSession: true, wake: { ...caps, threads: threadsModeFor(persona, target.channelId) } },
         envelope,
         run,
         "heartbeat-wake",
@@ -1401,13 +1419,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
   backgroundSlack.promises = {
     isBusy: async (row) => {
       const session = await promiseSession(row);
-      if (!session) return false;
-      // Mono: a turn running, or the proactive folder held by another thread
-      // (the check would wait for it, and the scheduler awaits the check).
-      if (!queueDispatch) return agent.isTurnInFlight(session.id) || (await agent.folderHeldByOther(session.id));
-      // A turn running (its session lock) or a message waiting to be claimed.
-      if ((await getRedis().exists(makeKeys().sessionLock(session.id))) > 0) return true;
-      return queueDispatch.turns.hasPending(session.id);
+      return session ? sessionBusy(session) : false;
     },
     dispatch: async (row, envelope, run) => {
       const teamId = await promiseTeam(row);
@@ -5682,7 +5694,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       ? refuseApprovalInWake
       : (req) => approvals.request({ channel: ctx.channel, threadTs: ctx.threadTs, app, ...req, persona: ctx.personaId });
     // Only a channel session's wake has these tools; a pre-rc.14 `wake:` job just ends without them.
-    if (claims.wake && claims.bgRun && isChannelSessionKey(claims.thread)) ctx.wake = { runId: claims.bgRun, deps: wakeToolDeps, channelSession: claims.channel };
+    if (claims.wake && claims.bgRun && isChannelSessionKey(claims.thread)) ctx.wake = { runId: claims.bgRun, deps: wakeToolDeps, channelSession: claims.channel, handover: handoverQueueFor(claims.bgRun) };
     // A signed wake has nobody to approve a held reply, with or without a run.
     if (claims.wake) ctx.unattended = true;
     // A held reply is decided before the job token expires, or not posted.

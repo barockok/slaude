@@ -222,7 +222,7 @@ export interface BackgroundTurnRun {
 }
 
 /** A heartbeat wake's caps (src/proactive/wake.ts). Absent or 0: off. */
-export type WakeOptions = { maxBudgetUsd?: number; maxTurns?: number; maxMinutes?: number };
+export type WakeOptions = { maxBudgetUsd?: number; maxTurns?: number; maxMinutes?: number; threads?: "legacy" | "own" | "off" };
 
 /** A wake refused because a voice call owns its session: a restart would end
  *  the call. The session is busy, nothing went wrong: the wake's ledger run is
@@ -2203,7 +2203,7 @@ export class AgentManager extends EventEmitter {
         // The aliased built-ins stay enabled (an alias needs its source tool, spike §8);
         // local-only tools with no remote counterpart are removed outright.
         ...(remoteHandle ? { toolAliases: REMOTE_TOOL_ALIASES } : {}),
-        disallowedTools: [...SCHEDULER_TOOLS, ...(remoteHandle ? REMOTE_DENIED_LOCAL_TOOLS : []), ...(wake ? wakeDeniedToolIds() : WAKE_ONLY_TOOL_IDS)],
+        disallowedTools: [...SCHEDULER_TOOLS, ...(remoteHandle ? REMOTE_DENIED_LOCAL_TOOLS : []), ...(wake ? wakeDeniedToolIds(wake.threads ?? "legacy") : WAKE_ONLY_TOOL_IDS)],
         ...(wake?.maxBudgetUsd && wake.maxBudgetUsd > 0 ? { maxBudgetUsd: wake.maxBudgetUsd } : {}),
         // A Guidance delivery refusal costs a turn the wake did not choose:
         // each on-match tool guardrail can refuse once, so the cap grows by that many.
