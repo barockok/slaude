@@ -15,7 +15,7 @@
  * can't poll forever.
  */
 import { randomUUID } from "node:crypto";
-import type { AgentManager, AgentEvent } from "../../agent/manager";
+import type { AgentManager, AgentEvent, WakeOptions } from "../../agent/manager";
 import type { SessionRow } from "../../db/schema";
 import { encodeRunAs } from "../../agent/credential-owner";
 import { mintJobToken, verifyJobToken } from "../api/auth";
@@ -88,7 +88,7 @@ export interface DispatchMeta {
    *  it with the turn's own usage. */
   backgroundRunId?: string;
   /** This turn is a heartbeat wake: signed as `wake`, and its caps go to the node. Needs backgroundRunId. */
-  wake?: { maxBudgetUsd?: number; maxTurns?: number; maxMinutes?: number };
+  wake?: WakeOptions;
   /** This turn's replies go to the channel root: signed as `post`. */
   postTarget?: "channel";
   /** This turn runs on a channel session: only a node with the capability may take it. */
@@ -617,7 +617,8 @@ export function makeQueueDispatch(agent: AgentManager, opts: QueueDispatchOpts =
         }),
         ...(remoteClaim ? { remote: remoteClaim } : {}),
         ...(meta.backgroundRunId ? { bgRun: meta.backgroundRunId } : {}),
-        ...(meta.wake && meta.backgroundRunId ? { wake: true } : {}),
+        // A fired thread hand-over carries caps but is not a wake: the tool plane gives it the thread session's normal tools.
+        ...(meta.wake && meta.wake.kind !== "handover" && meta.backgroundRunId ? { wake: true } : {}),
         ...(meta.postTarget ? { post: meta.postTarget } : {}),
         ...(meta.origin === "slack" && /^\d+\.\d+$/.test(meta.eventTs) ? { inbound: meta.eventTs } : {}),
         ...(meta.implicit ? { implicit: true as const } : {}),

@@ -166,6 +166,23 @@ describe("a wake's query", () => {
     expect(lastOptions.disallowedTools).not.toContain("mcp__slaude_runtime__proactive_post");
     await shutdown(mgr, row.id);
   });
+  it("a fired hand-over gets the caps but keeps the thread session's own tools, and still refuses approvals", async () => {
+    const mgr = new AgentManager();
+    const row = await mgr.ensureSession(thread());
+    plan((s) => s.emit(res({ usage: usage(1, 1), modelUsage: modelUsage(1, 1) })));
+    const { run, finishes } = recorder();
+    await mgr.sendMessage(row.id, BG, { backgroundRun: run, wake: { maxBudgetUsd: 0.5, maxTurns: 9, kind: "handover" } });
+    await until(() => finishes.length === 1, 3000, "finish");
+    expect(lastOptions.maxBudgetUsd).toBe(0.5);
+    expect(lastOptions.maxTurns).toBe(9);
+    // The thread session speaks with its own reply tool; only the wake-only tools stay hidden, as in a normal turn.
+    expect(lastOptions.disallowedTools).not.toContain("mcp__slaude_slack__reply");
+    expect(lastOptions.disallowedTools).not.toContain("mcp__slaude_surface__request_approval");
+    expect(lastOptions.disallowedTools).toContain("mcp__slaude_runtime__proactive_post");
+    expect(lastOptions.disallowedTools).toContain("mcp__slaude_runtime__hand_over_thread");
+    expect(finishes[0]!.outcome).toBe("ok");
+    await shutdown(mgr, row.id);
+  });
   it("a cap that is off is simply not passed", async () => {
     const mgr = new AgentManager();
     const row = await mgr.ensureSession(thread());
