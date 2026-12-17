@@ -3,6 +3,7 @@
  * reaches the session. Code decides whether a wake starts, how much it may spend,
  * and what may reach people. The wake itself is in channel-wake.ts.
  */
+import type { ThreadsMode } from "../soul/threads-mode";
 import { createHash } from "node:crypto";
 import type { CardPost } from "../background/proposal-cards";
 import type { PersonaMandates } from "../background/scheduler";
@@ -18,6 +19,10 @@ export interface WakeRunOptions {
   maxBudgetUsd?: number;
   maxTurns?: number;
   maxMinutes?: number;
+  /** The channel's thread setting. Decides whether the wake is shown the thread tools (only `own`). */
+  threads?: ThreadsMode;
+  /** A fired thread hand-over turn: these caps, but the thread session's own tools (see AgentManager's WakeOptions). */
+  kind?: "handover";
 }
 
 /** A wake refused because a turn started on its channel session since `busy` was asked. Not a failure: nothing ran. */
@@ -83,5 +88,18 @@ export function wakeCaps(deps: Pick<WakeDeps, "caps">, left: number): WakeRunOpt
     maxBudgetUsd: caps.maxUsd > 0 ? Math.min(caps.maxUsd, left) : left,
     ...(caps.maxTurns > 0 ? { maxTurns: caps.maxTurns } : {}),
     ...(caps.maxMinutes > 0 ? { maxMinutes: caps.maxMinutes } : {}),
+  };
+}
+
+/** One fired hand-over turn's caps (`SLAUDE_THREAD_HANDOVER_MAX_*`). The day's pool applies to the USD cap as it does to a wake's. */
+export function handoverCaps(left: number): WakeRunOptions {
+  const usd = env.channelThreads.maxUsd();
+  const turns = env.channelThreads.maxTurns();
+  const minutes = env.channelThreads.maxMinutes();
+  return {
+    maxBudgetUsd: usd > 0 ? Math.min(usd, left) : left,
+    ...(turns > 0 ? { maxTurns: turns } : {}),
+    ...(minutes > 0 ? { maxMinutes: minutes } : {}),
+    kind: "handover",
   };
 }

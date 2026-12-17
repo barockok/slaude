@@ -26,6 +26,7 @@ import { getPageOrNull } from "../knowledge/memory-trail";
 import { m as metric } from "../metrics";
 import { personaDefaultModel } from "../persona/registry";
 import { channelSessionWakes } from "../soul/proactive";
+import { threadsModeFor, type ThreadsMode } from "../soul/threads-mode";
 import { placeHome } from "./place-home";
 import { agentPageBody, agentScope, channelChecklistSlug, HEARTBEAT_SLUG, line, OUT_OF_BUDGET_TEXT, scopePageBody, tellManagerOnce } from "./post";
 import { loadRules } from "./rules";
@@ -34,6 +35,19 @@ import { wakeDue } from "./wake-gate";
 
 /** A channel wake's ledger scope: how settling tells its run from another after the channel's row moved on. */
 export const channelWakeScope = (channelId: string): string => `channel:${channelId}`;
+
+/**
+ * What the wake prompt says about threads. Empty unless the channel's setting is `own`, so the
+ * prompt of `legacy` and `off` is the text it was before the setting existed.
+ */
+export function threadsBlock(mode: ThreadsMode): string {
+  if (mode !== "own") return "";
+  return `
+
+Threads. Do not open threads and do not read them. read_channel shows each root message with its ts and reply_count; a root with replies has a thread. When a topic belongs to a thread, call thread_status with its ts, then hand_over_thread with a one-line note saying what the thread's own session should pick up. The thread's session answers there, with its own history; you do not.
+
+Judge from the last messages thread_status returns: is the thread finished (thanks, done), waiting on someone else, or does it owe something (a question nobody answered, a promise now due, a person left without an answer)? Hand a thread over only when a follow-up is useful. A thread that ended with thanks gets nothing. If hand_over_thread refuses with a rule name, leave the thread; do not retry and do not work its topic yourself. The thread is the thread's own session's, so never post a thread topic at the root: proactive_post is for things that belong to no thread.`;
+}
 
 type Run = AgentGroup & { slot: string; now: Date; signal?: AbortSignal };
 
@@ -179,6 +193,7 @@ async function startChannelWake(r: Run, d: Job, managerId: string, app: AppRef, 
       MANAGER: managerId,
       CHECKLIST_SLUG: channelChecklistSlug(d.channel),
       CHECKLIST: neutraliseEnvelopeTags(d.page) || "(none yet)",
+      THREADS: threadsBlock(threadsModeFor(r.personaId, d.channel)),
       RULES: rules.map((x) => `- ${line(x.slug)} · ${line(x.kind)} · ${line(x.scope)} · ${x.level}`).join("\n") || "(none)",
     });
     await deps.transport.dispatch(target, envelope, { runId: run.runId, agentId: run.agentId }, wakeCaps(deps, left));

@@ -42,3 +42,18 @@ export async function claimedAt(agentId: string, pass: string, slot: string): Pr
   );
   return row ? Number(row.claimed_at) : null;
 }
+
+/** Give a claimed slot back, so it can be claimed again. Returns whether a row was removed. */
+export async function releaseSlot(agentId: string, pass: string, slot: string): Promise<boolean> {
+  const res = await db.run("DELETE FROM background_slots WHERE agent_id = ? AND pass = ? AND slot = ?", [agentId, pass, slot]);
+  return res.changes > 0;
+}
+
+/** How many slots of a pass this agent claimed at or after `since` (epoch ms). */
+export async function countClaimedSince(agentId: string, pass: string, since: number): Promise<number> {
+  const row = await db.one<{ n: number | string }>(
+    "SELECT COUNT(*) AS n FROM background_slots WHERE agent_id = ? AND pass = ? AND claimed_at >= ?",
+    [agentId, pass, since],
+  );
+  return Number(row?.n ?? 0);
+}

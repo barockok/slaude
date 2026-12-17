@@ -57,10 +57,10 @@ export const SKILL_CHECK = "skill-check" as const;
  * turn (src/proactive/dispatch.ts). startSkillCheck and finishSkillCheck take
  * the pass (default skill-check).
  */
-export type TurnPass = typeof SKILL_CHECK | "commitment" | "heartbeat-turn" | "heartbeat-wake" | "channel-compact";
+export type TurnPass = typeof SKILL_CHECK | "commitment" | "heartbeat-turn" | "heartbeat-wake" | "channel-compact" | "thread-handover";
 
 /** The turn passes a dispatched background turn (`bgRun`) can carry. */
-export const CARRIED_TURN_PASSES: readonly TurnPass[] = ["commitment", "heartbeat-turn", "heartbeat-wake", "channel-compact"];
+export const CARRIED_TURN_PASSES: readonly TurnPass[] = ["commitment", "heartbeat-turn", "heartbeat-wake", "channel-compact", "thread-handover"];
 
 /** What the manager calls around the post-turn skill check. */
 export interface SkillCheckBudget {

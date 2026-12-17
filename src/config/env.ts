@@ -117,6 +117,8 @@ function intAtLeastZero(name: string, fallback: number): number {
   return Number.isSafeInteger(n) && n >= 0 ? n : fallback;
 }
 
+const warnedThreadsMode = new Set<string>();
+
 function intAtLeastOne(name: string, fallback: number): number {
   const raw = (process.env[name] ?? "").trim();
   const n = raw === "" ? NaN : Number(raw);
@@ -970,6 +972,37 @@ export const env = {
      * matches the whole transcript: the boot-time memory block stays out of the system prompt of a resumed boot.
      */
     stablePrefix: (): "off" | "on" => (opt("SLAUDE_CHANNEL_STABLE_PREFIX", "off").trim().toLowerCase() === "on" ? "on" : "off"),
+  },
+  /**
+   * Thread handling of the channel wake (spec 2026-12-17). Read on every call.
+   * `SLAUDE_CHANNEL_THREADS`: `legacy` (default, anything else unknown), `own` or `off`. A channel's own
+   * `threads` setting wins over it.
+   */
+  channelThreads: {
+    mode: (): "legacy" | "own" | "off" => {
+      const raw = opt("SLAUDE_CHANNEL_THREADS", "legacy").trim().toLowerCase();
+      if (raw === "own" || raw === "off") return raw;
+      if (raw !== "legacy" && raw !== "" && !warnedThreadsMode.has(raw)) {
+        warnedThreadsMode.add(raw);
+        console.warn("[config] SLAUDE_CHANNEL_THREADS is not legacy, own or off; using legacy");
+      }
+      return "legacy";
+    },
+    /** Quiet time before a thread may be handed over, in whole minutes 1 to 1440 (`SLAUDE_THREAD_HANDOVER_QUIET_MINUTES`, default 30). A channel's `threadsQuietMinutes` wins over it. */
+    quietMinutes: (): number => {
+      const n = intAtLeastOne("SLAUDE_THREAD_HANDOVER_QUIET_MINUTES", 30);
+      return n <= 1440 ? n : 30;
+    },
+    /** Hand-overs one wake may queue (`SLAUDE_THREAD_HANDOVER_MAX_PER_WAKE`, default 2). */
+    maxPerWake: (): number => intAtLeastOne("SLAUDE_THREAD_HANDOVER_MAX_PER_WAKE", 2),
+    /** Hand-overs one agent may claim in a day (`SLAUDE_THREAD_HANDOVER_MAX_PER_DAY`, default 20). */
+    maxPerDay: (): number => intAtLeastOne("SLAUDE_THREAD_HANDOVER_MAX_PER_DAY", 20),
+    /** One fired hand-over turn's USD cap (`SLAUDE_THREAD_HANDOVER_MAX_USD`, default 1). 0 turns it off; the day's pool still applies. */
+    maxUsd: (): number => numberAtLeastZero("SLAUDE_THREAD_HANDOVER_MAX_USD", 1),
+    /** One fired hand-over turn's turn cap (`SLAUDE_THREAD_HANDOVER_MAX_TURNS`, default 20). 0 turns it off. */
+    maxTurns: (): number => numberAtLeastZero("SLAUDE_THREAD_HANDOVER_MAX_TURNS", 20),
+    /** One fired hand-over turn's wall clock in minutes (`SLAUDE_THREAD_HANDOVER_MAX_MINUTES`, default 10). 0 turns it off; a node's turn timeout still applies. */
+    maxMinutes: (): number => numberAtLeastZero("SLAUDE_THREAD_HANDOVER_MAX_MINUTES", 10),
   },
   memory: {
     /**

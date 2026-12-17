@@ -65,3 +65,19 @@ describe("the /v1 tool plane on a wake's claim", () => {
     expect(res.status).toBe(404);
   });
 });
+
+describe("the thread tools of a wake", () => {
+  test("the runtime server allows both, and a normal turn is refused both", async () => {
+    const { WAKE_ONLY_TOOL_IDS } = await import("../../src/proactive/wake-guard");
+    expect(wakeAllows("runtime", "thread_status")).toBe(true);
+    expect(wakeAllows("runtime", "hand_over_thread")).toBe(true);
+    for (const t of ["thread_status", "hand_over_thread"]) expect(WAKE_ONLY_TOOL_IDS).toContain(`mcp__slaude_runtime__${t}`);
+  });
+  test("a wake in a channel that is not on `own` is not shown them; one on `own` is", () => {
+    const names = ["thread_status", "hand_over_thread"].map((t) => `mcp__slaude_runtime__${t}`);
+    for (const m of ["legacy", "off"] as const) for (const n of names) expect(wakeDeniedToolIds(m)).toContain(n);
+    for (const n of names) expect(wakeDeniedToolIds("own")).not.toContain(n);
+    // no mode given: the allow-list alone
+    for (const n of names) expect(wakeDeniedToolIds()).not.toContain(n);
+  });
+});

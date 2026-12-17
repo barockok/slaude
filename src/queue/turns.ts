@@ -27,6 +27,7 @@
 import { randomUUID } from "node:crypto";
 import { Queue, type Job, type JobsOptions } from "bullmq";
 import type { Redis } from "ioredis";
+import type { WakeOptions } from "../agent/manager";
 import { DEFAULT_LABEL, LABEL_QUEUE_PREFIX, LABEL_RE, labelTurnsQueue, makeKeys, nodeTurnsQueue, TURNS_QUEUE, type Keys } from "./keys";
 import { acquireLock, releaseLock } from "./locks";
 
@@ -82,7 +83,7 @@ export interface TurnJob {
   bgRun?: string;
   /** Set when this job is a heartbeat wake: its caps. The same fact is signed
    *  into jobToken as `wake`; these only tell the node how to run it. */
-  wake?: { maxBudgetUsd?: number; maxTurns?: number; maxMinutes?: number };
+  wake?: WakeOptions;
   /** The session's working directory, set only when it is the agent's
    *  proactive folder (shared by every heartbeat thread). The node then takes
    *  that folder's lock inside the session lock, so one turn at a time runs

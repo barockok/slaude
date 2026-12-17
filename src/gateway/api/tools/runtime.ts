@@ -7,7 +7,7 @@
  */
 import { adminHandlers } from "../../slack/mcp-tools";
 import { proactiveRule } from "../../../proactive/rule-tool";
-import { finishRoundTool, proactivePostTool, readChannelTool } from "../../../proactive/wake-tools";
+import { finishRoundTool, handOverThreadTool, proactivePostTool, readChannelTool, threadStatusTool } from "../../../proactive/wake-tools";
 import { wakeRefusal } from "../../../proactive/wake-guard";
 import { runtimeContract } from "../../../tools/contracts/runtime";
 import { parseToolArgs } from "../../../tools/contracts/types";
@@ -71,6 +71,10 @@ export async function executeRuntimeTool(
       return proactivePostTool(ctx, parseToolArgs(c.proactive_post, body));
     case c.finish_round.name:
       return finishRoundTool(ctx, parseToolArgs(c.finish_round, body));
+    case c.thread_status.name:
+      return threadStatusTool(ctx, parseToolArgs(c.thread_status, body));
+    case c.hand_over_thread.name:
+      return handOverThreadTool(ctx, parseToolArgs(c.hand_over_thread, body));
     case c.trigger_ingest.name:
       parseToolArgs(c.trigger_ingest, body);
       return adminHandlers.triggerIngest(ctx);

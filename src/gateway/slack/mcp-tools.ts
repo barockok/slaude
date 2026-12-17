@@ -1,4 +1,4 @@
-import { finishRoundTool, proactivePostTool, readChannelTool, wakeThreadRefusal, type WakeTurn } from "../../proactive/wake-tools";
+import { finishRoundTool, handOverThreadTool, proactivePostTool, readChannelTool, threadStatusTool, wakeThreadRefusal, type WakeTurn } from "../../proactive/wake-tools";
 import { z } from "zod";
 import { auditIgnore } from "../../audit/events";
 import { voiceTurns, VOICE_SUPPRESSED_RESULT } from "../../voice/turn-flags";
@@ -894,6 +894,10 @@ export function createRuntimeMcp(ctx: SlackContext): McpSdkServerConfigWithInsta
         (args) => proactivePostTool(ctx, args)),
       tool(c.finish_round.name, c.finish_round.description, c.finish_round.schema,
         (args) => finishRoundTool(ctx, args)),
+      tool(c.thread_status.name, c.thread_status.description, c.thread_status.schema,
+        (args) => threadStatusTool(ctx, args)),
+      tool(c.hand_over_thread.name, c.hand_over_thread.description, c.hand_over_thread.schema,
+        (args) => handOverThreadTool(ctx, args)),
       tool(c.trigger_ingest.name, c.trigger_ingest.description, c.trigger_ingest.schema,
         () => adminHandlers.triggerIngest(ctx)),
       tool(c.reload_session.name, c.reload_session.description, c.reload_session.schema,

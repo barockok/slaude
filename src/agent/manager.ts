@@ -221,8 +221,13 @@ export interface BackgroundTurnRun {
   finish(usage: ModelTokens, outcome: "ok" | "error" | "stopped-budget", stats?: WakeStats): Promise<void>;
 }
 
-/** A heartbeat wake's caps (src/proactive/wake.ts). Absent or 0: off. */
-export type WakeOptions = { maxBudgetUsd?: number; maxTurns?: number; maxMinutes?: number };
+/**
+ * A heartbeat wake's caps (src/proactive/wake.ts). Absent or 0: off. `threads` is the channel's thread setting, which
+ * decides whether the wake is shown the thread tools. `kind: "handover"` marks a fired thread hand-over turn: it runs
+ * under these caps and refuses approvals like a wake, but it is the thread's own session speaking, so it keeps that
+ * session's normal tools (a wake's allow-list does not apply).
+ */
+export type WakeOptions = { maxBudgetUsd?: number; maxTurns?: number; maxMinutes?: number; threads?: "legacy" | "own" | "off"; kind?: "handover" };
 
 /** A wake refused because a voice call owns its session: a restart would end
  *  the call. The session is busy, nothing went wrong: the wake's ledger run is
@@ -2075,7 +2080,7 @@ export class AgentManager extends EventEmitter {
     // history — no Slack re-fetch, no synthetic preamble. (decision:"block"
     // discards the prompt *before* it persists — verified against the pinned
     // SDK; see docs/site/_content/field-notes/2026-06-16-reengage-hook-suppress.md.)
-    const guardrailKind = () => (this.#wakes.has(sessionId) ? "wake" : this.#remoteHandles.has(sessionId) ? "remote" : "interactive");
+    const guardrailKind = () => (this.#wakes.has(sessionId) && this.#wakes.get(sessionId)?.options.kind !== "handover" ? "wake" : this.#remoteHandles.has(sessionId) ? "remote" : "interactive");
     const guardrailCtx = () => ({ persona: personaName ?? "default", channelId: row.slack_channel_id ?? null, kind: guardrailKind() });
     const userPromptHook = makeUserPromptHook(
       sessionId,
@@ -2203,7 +2208,7 @@ export class AgentManager extends EventEmitter {
         // The aliased built-ins stay enabled (an alias needs its source tool, spike §8);
         // local-only tools with no remote counterpart are removed outright.
         ...(remoteHandle ? { toolAliases: REMOTE_TOOL_ALIASES } : {}),
-        disallowedTools: [...SCHEDULER_TOOLS, ...(remoteHandle ? REMOTE_DENIED_LOCAL_TOOLS : []), ...(wake ? wakeDeniedToolIds() : WAKE_ONLY_TOOL_IDS)],
+        disallowedTools: [...SCHEDULER_TOOLS, ...(remoteHandle ? REMOTE_DENIED_LOCAL_TOOLS : []), ...(wake && wake.kind !== "handover" ? wakeDeniedToolIds(wake.threads ?? "legacy") : WAKE_ONLY_TOOL_IDS)],
         ...(wake?.maxBudgetUsd && wake.maxBudgetUsd > 0 ? { maxBudgetUsd: wake.maxBudgetUsd } : {}),
         // A Guidance delivery refusal costs a turn the wake did not choose:
         // each on-match tool guardrail can refuse once, so the cap grows by that many.

@@ -129,6 +129,8 @@ const FIXTURES: Record<string, Record<string, Fixture>> = {
     read_channel: { input: { channel: "C0EXAMPLE" }, isErrorOk: true }, // not in this persona's Read list
     proactive_post: { input: { destination: "manager", kind: "roundtrip items", needs_reply: false, text: "t", evidence: "e", item_id: "i" }, isErrorOk: true }, // not a wake
     finish_round: { input: { journal: "j" }, isErrorOk: true }, // not a wake
+    thread_status: { input: { thread_ts: "1.1" }, isErrorOk: true }, // not a wake
+    hand_over_thread: { input: { thread_ts: "1.1", note: "n" }, isErrorOk: true }, // not a wake
     trigger_ingest: { input: {}, isErrorOk: true }, // no slaude.json in the test home
     reload_session: { input: {}, isErrorOk: true }, // session not live in this process
     can_use_tool: { input: { tool_name: "Bash", input: { command: "ls" }, tool_use_id: "rt_perm_fixture" } }, // REST-only: returns {pendingId}

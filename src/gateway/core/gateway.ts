@@ -156,7 +156,7 @@ import { buildThreadHead, fetchThreadSlice, type ThreadMsg } from "./thread-head
 import { isSyntheticThread } from "../../web/shared/surfaces";
 import { PanelChatRefused } from "../panel/api";
 import { wakeGateConfig, WakeTargetBusyError, type WakeRunOptions, type WakeTransport } from "../../proactive/wake";
-import { wakeRefusal } from "../../proactive/wake-guard";
+import { handoverRefusal, wakeRefusal } from "../../proactive/wake-guard";
 import { MUST_REPLY_INSTRUCTION, mustReplyEffect } from "../../agent/must-reply";
 import { inboundGuidance, inboundVerdict, installOwnerGuardrails, type InboundVerdict } from "./owner-guardrails";
 import { privateSender, type PrivateClass } from "../slack/private";
@@ -164,6 +164,9 @@ import { notifyTurnFailure } from "../slack/failure-notice";
 import { OAUTH_PASTE_ACTION, OAUTH_PASTE_VIEW, oauthLinkBlocks, oauthPasteModal, readOAuthPasteValue } from "../slack/oauth-paste";
 import { auditFiring } from "../../guardrails/audit";
 import { wakeStatusText } from "../../proactive/wake-status";
+import { handoverQueueFor, slotClaims, type HandoverItem } from "../../proactive/thread-handover";
+import { fireHandovers, setHandoverFirer } from "../../proactive/thread-handover-fire";
+import { handoverFireDeps, type HandoverTransport } from "../../proactive/thread-handover-run";
 import type { WakeToolDeps } from "../../proactive/wake-tools";
 import { agentIdSync, resolveAgentId } from "../../knowledge/agent-identity";
 import { memory as processMemory } from "../../memory";
@@ -212,7 +215,9 @@ import * as MentionOnly from "../../db/mention-only";
 import { CronScheduler } from "../slack/cron-scheduler";
 import { startCronLeader } from "./cron-leader";
 import { defaultSchedulerDeps, leaderElect, personaManager, startBackgroundScheduler, wakeNow, type SchedulerSlack } from "../../background/scheduler";
+import { canStart } from "../../background/budget";
 import { budgetConfigFor } from "../../background/config";
+import { threadsModeFor, type ThreadsMode } from "../../soul/threads-mode";
 import { cardPoster, registerProposalActions } from "../../background/proposal-cards";
 import { setMergeNoticeSender } from "../../domain/merge-notice";
 import { digestRecipientOf, personaApp } from "../../background/digest";
@@ -264,6 +269,8 @@ export interface GatewayHandle {
   __wake?: WakeTransport;
   /** Test seam: how this gateway delivers a channel compaction. */
   __compact?: CompactTransport;
+  /** Fire hand-over items as the gateway does once a wake ends (tests). */
+  __handover?: (items: HandoverItem[]) => Promise<void>;
   /** TEST SEAM: the mono process's voice call registry. */
   __voiceCalls?: VoiceCalls;
   /** TEST/SIM SEAM ONLY. Drive the natural-language connect path (what the
@@ -1228,6 +1235,19 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
   const refuseApprovalInWake: NonNullable<SlackContext["requestApproval"]> = async () => {
     throw new Error("approval is not available when you woke on your own; propose it with proactive_post at level ask");
   };
+  /** Sessions whose running turn is a fired thread hand-over, by session id: the agent that spoke. Nobody is in such a turn to approve, and its end is counted. */
+  const handoverTurns = new Map<string, { agentId: string; at: number }>();
+  /** A hand-over turn is over by its own wall clock plus a margin even if its end never arrives: a person's later turn must not inherit the refusal. */
+  const HANDOVER_TURN_MAX_MS = 30 * 60_000;
+  const handoverTurnLive = (sessionId: string): boolean => {
+    const t = handoverTurns.get(sessionId);
+    if (!t) return false;
+    if (Date.now() - t.at > HANDOVER_TURN_MAX_MS) {
+      handoverTurns.delete(sessionId);
+      return false;
+    }
+    return true;
+  };
   /** A wake's post's thread, ready for a human reply: engaged, its app stamped, a channel post's in the proactive folder. */
   const bindWakePostThread: WakeToolDeps["bindThread"] = async (post, personaId) => {
     if (!post.messageTs || !post.teamId) return;
@@ -1239,7 +1259,24 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     await Sessions.setEngaged(session.id, true);
     if (!session.slack_app_id && post.appId) await Sessions.setSlackApp(session.id, post.appId);
   };
+  /** The wake's caps, with the channel's thread setting only when it is not `legacy`, so a legacy wake's options are what they were. */
+  const withThreadsMode = (caps: WakeRunOptions, threads: ThreadsMode): WakeRunOptions => (threads === "legacy" ? caps : { ...caps, threads });
+  /** A turn runs or waits on this thread session: in mono, a turn in flight or the proactive folder held by another thread; with a queue, the session lock or a message waiting. */
+  const sessionBusy = async (session: { id: string }): Promise<boolean> => {
+    if (!queueDispatch) return agent.isTurnInFlight(session.id) || (await agent.folderHeldByOther(session.id));
+    if ((await getRedis().exists(makeKeys().sessionLock(session.id))) > 0) return true;
+    return queueDispatch.turns.hasPending(session.id);
+  };
   const wakeToolDeps: WakeToolDeps = {
+    handoverEnv: {
+      busy: sessionBusy,
+      // The same checks a thread's author passes to be read back: not ignored, and admitted by the persona's grants.
+      authorAllowed: async ({ userId, channel, threadTs, personaId, teamId }) =>
+        !(await ignoreGate.shouldDrop(userId, channel, threadTs)) &&
+        (await admitAt({ site: "gateway.thread_head.admit", persona: personaId, teamId, userId, channelId: channel, isDM: false, grants: await loadGrants(personaId) })).ok,
+      // A hand-over spends from the proactive pool, as a heartbeat turn does.
+      budgetOk: async ({ personaId, agentId, now }) => (await canStart(budgetConfigFor(personaId), agentId, "thread-handover", now)).ok,
+    },
     post: backgroundSlack.post,
     call: brainCall,
     managerId: personaManager,
@@ -1261,7 +1298,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
    * thread only) creates its session in the agent's proactive folder.
    */
   const dispatchThreadTurn = async (
-    target: { teamId: string; channelId: string; threadTs: string; personaId: string | undefined; userId: string; engage?: boolean; appId?: string | null; sharedFolder?: boolean; wake?: WakeRunOptions; channelSession?: boolean; compact?: boolean },
+    target: { teamId: string; channelId: string; threadTs: string; personaId: string | undefined; userId: string; engage?: boolean; appId?: string | null; sharedFolder?: boolean; wake?: WakeRunOptions; channelSession?: boolean; compact?: boolean; handover?: { caps: WakeRunOptions; lateFailure: (e: unknown) => void; agentId: string } },
     envelope: string,
     run: { runId: string; agentId: string },
     pass: TurnPass,
@@ -1295,10 +1332,10 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       personaId: persona,
       origin: "cron",
     };
-    ctx.requestApproval = target.wake || target.compact
+    ctx.requestApproval = target.wake || target.compact || target.handover
       ? refuseApprovalInWake
       : (req) => approvals.request({ channel: ctx.channel, threadTs: ctx.threadTs, sessionId: session.id, app, ...req, persona: ctx.personaId });
-    if (target.wake) ctx.wake = { runId: run.runId, deps: wakeToolDeps, channelSession: channelId };
+    if (target.wake) ctx.wake = { runId: run.runId, deps: wakeToolDeps, channelSession: channelId, handover: handoverQueueFor(run.runId) };
     ctx.reloadSession = (prompt?) => reloadSession(session.id, prompt);
     noteTurnSender(session.id, ctx);
     // A channel wake runs only with the route to itself. A person's turn on it
@@ -1310,6 +1347,9 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     routes.set(session.id, route);
     // A compaction holds the route for its own limit and no more; a wake for its wall clock plus a margin.
     if (target.channelSession) holdRouteForChannelWake(session.id, route, target.compact ? { exactMinutes: env.channelCompact.maxMinutes() } : target.wake?.maxMinutes);
+    // A fired hand-over carries caps like a wake does, but it is not one: no wake tools, no held route.
+    const caps = target.wake ?? target.handover?.caps;
+    if (target.handover) handoverTurns.set(session.id, { agentId: target.handover.agentId, at: Date.now() });
     if (queueDispatch) {
       try {
         await queueDispatch.dispatch(session, envelope, {
@@ -1322,20 +1362,26 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
           ...(app.apiAppId ? { apiAppId: app.apiAppId } : {}),
           origin: "cron",
           backgroundRunId: run.runId,
-          ...(target.wake ? { wake: target.wake } : {}),
+          ...(caps ? { wake: caps } : {}),
           ...(target.channelSession ? { postTarget: "channel" as const, channelSession: true } : {}),
         });
       } catch (e) {
         if (target.channelSession) endChannelWake(session.id, route);
+        handoverTurns.delete(session.id);
         throw e;
       }
-    } else if (pass === "heartbeat-turn" || pass === "heartbeat-wake" || pass === "channel-compact") {
+    } else if (pass === "heartbeat-turn" || pass === "heartbeat-wake" || pass === "channel-compact" || pass === "thread-handover") {
       // Not awaited: the turn may wait for the agent's proactive folder (one
       // turn there at a time), and a round dispatching several items must not
       // block on it. A turn that then fails leaves its run to the stale sweep.
-      void agent.sendMessage(session.id, envelope, { backgroundRun: ledgerTurnRun({ runId: run.runId, agentId: run.agentId, pass }), ...(target.wake ? { wake: target.wake } : {}) }).catch((e) => {
+      void agent.sendMessage(session.id, envelope, { backgroundRun: ledgerTurnRun({ runId: run.runId, agentId: run.agentId, pass }), ...(caps ? { wake: caps } : {}) }).catch((e) => {
         // A channel wake that never started has nothing running on its route.
         if (target.channelSession) endChannelWake(session.id, route);
+        // A hand-over whose turn never began: its claim goes back to the caller, its run closes there too.
+        if (target.handover) {
+          handoverTurns.delete(session.id);
+          target.handover.lateFailure(e);
+        }
         // A voice call owns the session: the run is closed and the wake is settled, not failed.
         if ((e as { code?: string })?.code === "WAKE_BUSY") return;
         console.error(`[proactive] heartbeat turn failed session=${session.id}: ${redactSecrets(e instanceof Error ? e.message : String(e))}`);
@@ -1356,7 +1402,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     dispatch: async (target, envelope, run, caps) => {
       const persona = target.personaId && target.personaId !== "default" ? target.personaId : undefined;
       await dispatchThreadTurn(
-        { teamId: target.teamId, channelId: target.channelId, threadTs: target.threadTs, personaId: persona, userId: target.agentId, appId: target.appId ?? null, channelSession: true, wake: caps },
+        { teamId: target.teamId, channelId: target.channelId, threadTs: target.threadTs, personaId: persona, userId: target.agentId, appId: target.appId ?? null, channelSession: true, wake: withThreadsMode(caps, threadsModeFor(persona, target.channelId)) },
         envelope,
         run,
         "heartbeat-wake",
@@ -1378,6 +1424,34 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     },
     busy: channelSessionBusy,
   };
+  // A channel wake's queued thread hand-overs (spec 2026-12-17): once the wake's turn has ended, each item goes into
+  // its thread's own session through the cron path, as the promise check does: origin cron, no person's identity
+  // (the turn's initiator is the agent), approvals refused, the thread's own /1on1 lock deciding whom it runs as (a
+  // locked thread is never fired). The firer is removed at stop, so nothing fires while the process is going down.
+  let handoverStopped = false;
+  const handoverTransport: HandoverTransport = {
+    dispatch: (target, envelope, run, caps, lateFailure) =>
+      dispatchThreadTurn(
+        { teamId: target.teamId, channelId: target.channelId, threadTs: target.threadTs, personaId: target.personaId, userId: target.agentId, appId: target.appId, handover: { caps, lateFailure, agentId: target.agentId } },
+        envelope,
+        run,
+        "thread-handover",
+      ),
+  };
+  const fireQueuedHandovers = (items: Parameters<typeof fireHandovers>[0]): Promise<void> =>
+    fireHandovers(
+      items,
+      handoverFireDeps(
+        {
+          transport: handoverTransport,
+          env: wakeToolDeps.handoverEnv!,
+          client: ({ personaId, appId, teamId }) => outClientForPersona(personaId && personaId !== "default" ? personaId : undefined, { apiAppId: appId ?? undefined, teamId }),
+          stopped: () => handoverStopped,
+        },
+        async (item) => void (await slotClaims(item.agentId).release(item.claimKey)),
+      ),
+    );
+  const unsetHandoverFirer = env.role() === "node" ? () => {} : setHandoverFirer(fireQueuedHandovers);
   const unsetCompactStarter = env.role() === "node" ? () => {} : setCompactStarter((req) => startChannelCompaction(req, { transport: backgroundSlack.compact! }));
   // Promise checks (phase E): a due commitment's check turn goes into the
   // thread that made the promise, through the cron path (a route bound like a
@@ -1401,13 +1475,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
   backgroundSlack.promises = {
     isBusy: async (row) => {
       const session = await promiseSession(row);
-      if (!session) return false;
-      // Mono: a turn running, or the proactive folder held by another thread
-      // (the check would wait for it, and the scheduler awaits the check).
-      if (!queueDispatch) return agent.isTurnInFlight(session.id) || (await agent.folderHeldByOther(session.id));
-      // A turn running (its session lock) or a message waiting to be claimed.
-      if ((await getRedis().exists(makeKeys().sessionLock(session.id))) > 0) return true;
-      return queueDispatch.turns.hasPending(session.id);
+      return session ? sessionBusy(session) : false;
     },
     dispatch: async (row, envelope, run) => {
       const teamId = await promiseTeam(row);
@@ -1434,7 +1502,11 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
 
   // Nobody is in a wake's turn to click a card (mono; a node asks the tool plane).
   agent.setPermissionResolver((sessionId, toolName, input, ctx) =>
-    routes.get(sessionId)?.ctx.wake ? Promise.resolve({ behavior: "deny", message: wakeRefusal(toolName) }) : permissions.resolver(sessionId, toolName, input, ctx),
+    routes.get(sessionId)?.ctx.wake
+      ? Promise.resolve({ behavior: "deny", message: wakeRefusal(toolName) })
+      : handoverTurnLive(sessionId)
+        ? Promise.resolve({ behavior: "deny", message: handoverRefusal(toolName) })
+        : permissions.resolver(sessionId, toolName, input, ctx),
   );
   if (env.remote.enabled() && env.role() !== "gateway") {
     // Mono: the query runs in this process, so resolve the target from the DB
@@ -2789,6 +2861,15 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     if (e.type === "tokenUsage" && routes.get(e.sessionId)?.wakeHold === undefined) void noteTurnInput({ sessionId: e.sessionId, counts: countsOfEvent(e) });
     // A compaction finished (a person's `/compact`, the CLI's own, or this runtime's): the size after it is the new measure.
     if (e.type === "compacted") void onSessionCompacted({ sessionId: e.sessionId, ...(e.preTokens !== undefined ? { preTokens: e.preTokens } : {}), ...(e.postTokens !== undefined ? { postTokens: e.postTokens } : {}) });
+    // A fired hand-over's turn ended: `passed` when it chose silence, and the turn stops being one that refuses approvals.
+    if ((e.type === "done" && !e.autoEvolve) || e.type === "error") {
+      const fired = handoverTurns.get(e.sessionId);
+      if (fired) {
+        handoverTurns.delete(e.sessionId);
+        const r = routes.get(e.sessionId);
+        if (e.type === "done" && r?.passed && !r.spoke) metric.threadHandoverTotal.inc({ agent: fired.agentId, result: "passed" });
+      }
+    }
     const route = routes.get(e.sessionId);
     if (!route) return;
 
@@ -5682,7 +5763,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       ? refuseApprovalInWake
       : (req) => approvals.request({ channel: ctx.channel, threadTs: ctx.threadTs, app, ...req, persona: ctx.personaId });
     // Only a channel session's wake has these tools; a pre-rc.14 `wake:` job just ends without them.
-    if (claims.wake && claims.bgRun && isChannelSessionKey(claims.thread)) ctx.wake = { runId: claims.bgRun, deps: wakeToolDeps, channelSession: claims.channel };
+    if (claims.wake && claims.bgRun && isChannelSessionKey(claims.thread)) ctx.wake = { runId: claims.bgRun, deps: wakeToolDeps, channelSession: claims.channel, handover: handoverQueueFor(claims.bgRun) };
     // A signed wake has nobody to approve a held reply, with or without a run.
     if (claims.wake) ctx.unattended = true;
     // A held reply is decided before the job token expires, or not posted.
@@ -5909,6 +5990,9 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       await t.start();
     },
     stop: async () => {
+      // Nothing queued by a wake fires from here on; a claim not fired is given back.
+      handoverStopped = true;
+      unsetHandoverFirer();
       // Pending shadow classifier timers (a root question's wait) are cancelled and their jobs dropped.
       shadowAbort.abort();
       // End live voice calls first, while the transport can still carry each
@@ -5949,6 +6033,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     __promises: backgroundSlack.promises!,
     __wake: backgroundSlack.wake!,
     __compact: backgroundSlack.compact!,
+    __handover: fireQueuedHandovers,
     __voiceCalls: voiceCalls,
     __brainGate: async (sessionId: string) => {
       const route = routes.get(sessionId);
