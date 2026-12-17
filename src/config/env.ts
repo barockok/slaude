@@ -117,6 +117,8 @@ function intAtLeastZero(name: string, fallback: number): number {
   return Number.isSafeInteger(n) && n >= 0 ? n : fallback;
 }
 
+const warnedThreadsMode = new Set<string>();
+
 function intAtLeastOne(name: string, fallback: number): number {
   const raw = (process.env[name] ?? "").trim();
   const n = raw === "" ? NaN : Number(raw);
@@ -970,6 +972,27 @@ export const env = {
      * matches the whole transcript: the boot-time memory block stays out of the system prompt of a resumed boot.
      */
     stablePrefix: (): "off" | "on" => (opt("SLAUDE_CHANNEL_STABLE_PREFIX", "off").trim().toLowerCase() === "on" ? "on" : "off"),
+  },
+  /**
+   * Thread handling of the channel wake (spec 2026-12-17). Read on every call.
+   * `SLAUDE_CHANNEL_THREADS`: `legacy` (default, anything else unknown), `own` or `off`. A channel's own
+   * `threads` setting wins over it.
+   */
+  channelThreads: {
+    mode: (): "legacy" | "own" | "off" => {
+      const raw = opt("SLAUDE_CHANNEL_THREADS", "legacy").trim().toLowerCase();
+      if (raw === "own" || raw === "off") return raw;
+      if (raw !== "legacy" && raw !== "" && !warnedThreadsMode.has(raw)) {
+        warnedThreadsMode.add(raw);
+        console.warn("[config] SLAUDE_CHANNEL_THREADS is not legacy, own or off; using legacy");
+      }
+      return "legacy";
+    },
+    /** Quiet time before a thread may be handed over, in whole minutes 1 to 1440 (`SLAUDE_THREAD_HANDOVER_QUIET_MINUTES`, default 30). A channel's `threadsQuietMinutes` wins over it. */
+    quietMinutes: (): number => {
+      const n = intAtLeastOne("SLAUDE_THREAD_HANDOVER_QUIET_MINUTES", 30);
+      return n <= 1440 ? n : 30;
+    },
   },
   memory: {
     /**
