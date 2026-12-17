@@ -215,7 +215,7 @@ import { startCronLeader } from "./cron-leader";
 import { defaultSchedulerDeps, leaderElect, personaManager, startBackgroundScheduler, wakeNow, type SchedulerSlack } from "../../background/scheduler";
 import { canStart } from "../../background/budget";
 import { budgetConfigFor } from "../../background/config";
-import { threadsModeFor } from "../../soul/threads-mode";
+import { threadsModeFor, type ThreadsMode } from "../../soul/threads-mode";
 import { cardPoster, registerProposalActions } from "../../background/proposal-cards";
 import { setMergeNoticeSender } from "../../domain/merge-notice";
 import { digestRecipientOf, personaApp } from "../../background/digest";
@@ -1242,6 +1242,8 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     await Sessions.setEngaged(session.id, true);
     if (!session.slack_app_id && post.appId) await Sessions.setSlackApp(session.id, post.appId);
   };
+  /** The wake's caps, with the channel's thread setting only when it is not `legacy`, so a legacy wake's options are what they were. */
+  const withThreadsMode = (caps: WakeRunOptions, threads: ThreadsMode): WakeRunOptions => (threads === "legacy" ? caps : { ...caps, threads });
   /** A turn runs or waits on this thread session: in mono, a turn in flight or the proactive folder held by another thread; with a queue, the session lock or a message waiting. */
   const sessionBusy = async (session: { id: string }): Promise<boolean> => {
     if (!queueDispatch) return agent.isTurnInFlight(session.id) || (await agent.folderHeldByOther(session.id));
@@ -1374,7 +1376,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     dispatch: async (target, envelope, run, caps) => {
       const persona = target.personaId && target.personaId !== "default" ? target.personaId : undefined;
       await dispatchThreadTurn(
-        { teamId: target.teamId, channelId: target.channelId, threadTs: target.threadTs, personaId: persona, userId: target.agentId, appId: target.appId ?? null, channelSession: true, wake: { ...caps, threads: threadsModeFor(persona, target.channelId) } },
+        { teamId: target.teamId, channelId: target.channelId, threadTs: target.threadTs, personaId: persona, userId: target.agentId, appId: target.appId ?? null, channelSession: true, wake: withThreadsMode(caps, threadsModeFor(persona, target.channelId)) },
         envelope,
         run,
         "heartbeat-wake",
