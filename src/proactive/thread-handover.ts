@@ -22,6 +22,7 @@ export type HandoverRule =
   | "busy"
   | "not-quiet"
   | "unanswered"
+  | "changed"
   | "already-handed-over"
   | "wake-limit"
   | "day-limit"
@@ -124,6 +125,27 @@ export async function checkHandover(deps: HandoverDeps, _input: HandoverInput, o
   return { ok: true, sessionId: session.id, lastTs: facts.lastTs, claimKey: key };
 }
 
+/**
+ * The guards that can change between the tool call and the fire (spec, Code guards: 2 to 5 and 7), checked
+ * again just before the turn is dispatched. Not the claim, the wake and day counts or the budget: those were
+ * checked when the claim was taken, and the claim is still held. A thread whose last message is not the one
+ * the claim names was spoken in since (a person, or this agent), so it is `changed`. Returns the rule that
+ * refuses, or null when the fire may go on. One Slack read.
+ */
+export async function recheckHandover(deps: HandoverDeps, item: HandoverItem): Promise<HandoverRule | null> {
+  if (deps.mode() !== "own") return "mode";
+  const session = await deps.session();
+  if (!session || session.id !== item.sessionId) return "no-session";
+  const facts = await deps.facts();
+  if (!session.engaged) return "not-engaged";
+  if (facts.lastPersonId && !(await deps.authorAllowed(facts.lastPersonId))) return "not-engaged";
+  if (await deps.locked()) return "locked";
+  if (await deps.busy(session)) return "busy";
+  if (facts.lastTs !== item.lastTs) return "changed";
+  if (facts.agentRun >= MAX_UNANSWERED) return "unanswered";
+  return null;
+}
+
 const RECENT = 3;
 
 /** One read of a thread through conversations.replies, as facts. */
@@ -163,6 +185,8 @@ export function slotClaims(agentId: string) {
 
 /** What a wake queues for its thread's own session to pick up after the wake ends. */
 export interface HandoverItem {
+  agentId: string;
+  personaId: string;
   sessionId: string;
   channel: string;
   threadTs: string;

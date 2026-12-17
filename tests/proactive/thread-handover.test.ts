@@ -200,7 +200,7 @@ describe("the queue of a wake run", () => {
   test("enqueue, list, count, per run, dropped after", () => {
     const q = handoverQueueFor("run-q");
     expect(q.count()).toBe(0);
-    q.enqueue({ sessionId: "S1", channel: "C0CHAN", threadTs: "1.1", note: "n", lastTs: "2.1", claimKey: "handover:S1@2.1" });
+    q.enqueue({ agentId: "U0AGENT", personaId: "default", sessionId: "S1", channel: "C0CHAN", threadTs: "1.1", note: "n", lastTs: "2.1", claimKey: "handover:S1@2.1" });
     expect(handoverQueueFor("run-q")).toBe(q);
     expect(q.count()).toBe(1);
     expect(q.list()[0]!.note).toBe("n");

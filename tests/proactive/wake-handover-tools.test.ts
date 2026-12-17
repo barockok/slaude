@@ -138,7 +138,7 @@ describe("hand_over_thread", () => {
     expect(r).toEqual({ queued: true });
     const q = handoverQueueFor("run-h");
     expect(q.count()).toBe(1);
-    expect(q.list()[0]).toEqual({ sessionId: s.id, channel: CH, threadTs: TS, note: "they asked for numbers", lastTs: String(messages[1]!.ts), claimKey: handoverClaimKey(s.id, String(messages[1]!.ts)) });
+    expect(q.list()[0]).toEqual({ agentId: AGENT, personaId: "default", sessionId: s.id, channel: CH, threadTs: TS, note: "they asked for numbers", lastTs: String(messages[1]!.ts), claimKey: handoverClaimKey(s.id, String(messages[1]!.ts)) });
     const again = parsed(await handOverThreadTool(h.ctx, { thread_ts: TS, note: "x" }));
     expect(again).toEqual({ refused: true, rule: "already-handed-over" });
     expect(q.count()).toBe(1);
@@ -154,7 +154,7 @@ describe("hand_over_thread", () => {
     process.env.SLAUDE_THREAD_HANDOVER_MAX_PER_WAKE = "1";
     try {
       const h = harness();
-      handoverQueueFor("run-h").enqueue({ sessionId: "other", channel: CH, threadTs: "9.9", note: "n", lastTs: "9.9", claimKey: "k" });
+      handoverQueueFor("run-h").enqueue({ agentId: AGENT, personaId: "default", sessionId: "other", channel: CH, threadTs: "9.9", note: "n", lastTs: "9.9", claimKey: "k" });
       expect(parsed(await handOverThreadTool(h.ctx, { thread_ts: TS, note: "n" }))).toEqual({ refused: true, rule: "wake-limit" });
       expect(await db.one("SELECT 1 FROM background_slots WHERE pass = ?", [HANDOVER_PASS])).toBeNull();
     } finally {

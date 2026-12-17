@@ -366,7 +366,7 @@ export async function handOverThreadTool(c: WakeToolContext, a: { thread_ts: str
       metric.threadHandoverTotal.inc({ agent: agentId, result: `refused:${r.rule}` });
       return ok({ refused: true, rule: r.rule });
     }
-    (wake.handover ?? handoverQueueFor(wake.runId)).enqueue({ sessionId: r.sessionId, channel: wake.channelSession, threadTs, note, lastTs: r.lastTs, claimKey: r.claimKey });
+    (wake.handover ?? handoverQueueFor(wake.runId)).enqueue({ agentId, personaId: personaOf(c), sessionId: r.sessionId, channel: wake.channelSession, threadTs, note, lastTs: r.lastTs, claimKey: r.claimKey });
     metric.threadHandoverTotal.inc({ agent: agentId, result: "queued" });
     return ok({ queued: true });
   } catch (e) {
