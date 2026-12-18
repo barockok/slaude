@@ -2361,7 +2361,7 @@ export class AgentManager extends EventEmitter {
         live.query = q;
         for await (const msg of q as AsyncIterable<SDKMessage>) {
           console.log(`[mgr] sdk msg type=${(msg as any).type} subtype=${(msg as any).subtype ?? "-"}`);
-          if ((msg as any).type === "user" || (msg as any).subtype === "notification") console.log(`[dbg-tmp] ${JSON.stringify(msg).slice(0, 600)}`);
+          if ((msg as any).type === "user" || (msg as any).subtype === "notification") console.log(`[mgr] dbg-tmp ${JSON.stringify(msg).slice(0, 600)}`);
           this.#fanout(sessionId, msg, live);
         }
         console.log(`[mgr] query() exited session=${sessionId}`);
