@@ -68,7 +68,7 @@ describe.skipIf(!armed)("an MCP image is uploadable from the session's tool-resu
   let mock: ChildProcess;
   let controlUrl: string;
   let configDir: string;
-  let home: string;
+  let plugins: string;
   let g: any;
   const uploads: Array<{ filename: string; bytes: Buffer }> = [];
   const saved: Record<string, string | undefined> = {};
@@ -108,17 +108,17 @@ describe.skipIf(!armed)("an MCP image is uploadable from the session's tool-resu
     const { writeSoulFixture, WORLD } = await import("../../src/gateway/sim/soul-fixture");
     const { paths, ensureHome } = await import("../../src/config/home");
     ensureHome();
-    home = paths.home;
+    plugins = join(paths.claudeConfig, "plugins");
     writeSoulFixture({ ...WORLD, trusted: ["C1"] });
     appendFileSync(paths.soul, `\n## Channel <#C1>\n### Session\n- Mode: channel\n`);
 
     // The stub MCP server rides in as an installed plugin's .mcp.json.
-    const plugin = join(paths.claudeConfig, "plugins", "imgstub");
+    const plugin = join(plugins, "imgstub");
     mkdirSync(join(plugin, ".claude-plugin"), { recursive: true });
     writeFileSync(join(plugin, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "imgstub", version: "1.0.0" }));
     writeFileSync(join(plugin, ".mcp.json"), JSON.stringify({ mcpServers: { imgstub: { command: "node", args: [join(REPO, "tests/fixtures/image-mcp.mjs")] } } }));
     writeFileSync(
-      join(paths.claudeConfig, "plugins", "installed_plugins.json"),
+      join(plugins, "installed_plugins.json"),
       JSON.stringify({ version: 2, plugins: { "imgstub@local": [{ scope: "user", installPath: plugin, version: "1.0.0" }] } }),
     );
 
@@ -171,6 +171,11 @@ describe.skipIf(!armed)("an MCP image is uploadable from the session's tool-resu
       else process.env[k] = v;
     }
     rmSync(configDir, { recursive: true, force: true });
+    // The home is shared with other suites in this process: leave no plugin behind.
+    if (plugins) {
+      rmSync(join(plugins, "imgstub"), { recursive: true, force: true });
+      rmSync(join(plugins, "installed_plugins.json"), { force: true });
+    }
   }, 30_000);
 
   test("the saved image path in the tool result uploads the image", async () => {
