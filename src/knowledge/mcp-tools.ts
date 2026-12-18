@@ -538,7 +538,9 @@ export const brainHandlers = {
         if (hit !== null && hit !== undefined) return asJson(hit);
       }
     } catch (e) {
-      return err(humanizeBrainError("get_page", e));
+      // A miss is not an error: the local engine carries `code`, a remote brain drops it and keeps only the message.
+      const miss = (e as { code?: string })?.code === "page_not_found" || /page not found/i.test(e instanceof Error ? e.message : String(e));
+      if (!miss) return err(humanizeBrainError("get_page", e));
     }
     return runRead("get_page", { slug: p.slug }, d);
   },
