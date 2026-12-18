@@ -54,7 +54,7 @@ export const sessionHandlers = {
 export function createSessionMcp(
   ctx: SessionContext,
 ): McpSdkServerConfigWithInstance {
-  return createSdkMcpServer({
+  return createSdkMcpServer({ alwaysLoad: true,
     name: SESSION_MCP_NAME,
     version: "0.1.0",
     tools: [

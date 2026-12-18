@@ -1,5 +1,7 @@
 import { closeSync, constants, createReadStream, fstatSync, lstatSync, openSync, realpathSync } from "node:fs";
-import { basename, isAbsolute, sep } from "node:path";
+import { basename, isAbsolute, join, sep } from "node:path";
+import { paths } from "../../config/home";
+import { encodeProjectDir } from "../../storage/units";
 import type { ReadStream } from "node:fs";
 
 /** A path an agent named is not a regular file inside the session's folder. The
@@ -69,9 +71,45 @@ export function openConfinedFd(path: string, roots: readonly string[]): Confined
   }
 }
 
-/** The co-located path: one root (the session working directory), streamed from the checked descriptor. */
-export function openConfined(path: string, workingDir: string | undefined): ConfinedFile {
+/**
+ * The directory the CLI saves this session's oversized or binary tool results
+ * (an MCP image, a long output) into: `<config home>/projects/<cwd>/<session>/tool-results`.
+ * It is outside the working directory by design, so a file the agent was told
+ * to read from there (`[Image: source: ...]`) is otherwise not uploadable.
+ *
+ * Returns that directory when `path` is a file under it, else undefined. The
+ * match is exact: the project segment must be this working directory, the next
+ * segment this session's id, and the home must be a slaude config home (under
+ * SLAUDE_HOME or CLAUDE_CONFIG_DIR), so another session's results, the home's
+ * credentials and the transcripts all stay refused.
+ */
+export function sessionToolResultsRoot(path: string, workingDir: string, sessionId: string): string | undefined {
+  try {
+    const real = realpathSync(path);
+    const project = encodeProjectDir(realpathSync(workingDir));
+    const homes = [paths.home, process.env.CLAUDE_CONFIG_DIR?.trim()]
+      .filter((h): h is string => !!h)
+      .map((h) => { try { return realpathSync(h); } catch { return undefined; } })
+      .filter((h): h is string => !!h);
+    for (const home of homes) {
+      if (!inside(home, real)) continue;
+      const parts = real.slice(home.length + 1).split(sep);
+      for (let i = 0; i + 4 < parts.length; i++) {
+        if (parts[i] === "projects" && parts[i + 1] === project && parts[i + 2] === sessionId && parts[i + 3] === "tool-results") {
+          return join(home, ...parts.slice(0, i + 4));
+        }
+      }
+    }
+  } catch { /* a missing file or home: no extra root */ }
+  return undefined;
+}
+
+/** The co-located path: the session working directory, plus this session's own tool-results directory. Streamed from the checked descriptor. */
+export function openConfined(path: string, workingDir: string | undefined, sessionId?: string): ConfinedFile {
   if (!workingDir) throw new UploadRefusal(path);
-  const f = openConfinedFd(path, [workingDir]);
+  const roots = [workingDir];
+  const extra = sessionId && isAbsolute(path) ? sessionToolResultsRoot(path, workingDir, sessionId) : undefined;
+  if (extra) roots.push(extra);
+  const f = openConfinedFd(path, roots);
   return { stream: createReadStream("", { fd: f.fd, autoClose: true }), name: f.name, size: f.size };
 }

@@ -69,7 +69,10 @@ export function remotePermission(toolName: string, mode: string): "allow" | "ask
   return "ask";
 }
 
-export function makeRemoteCanUseTool(base: CanUseTool | undefined, getMode: () => string): CanUseTool {
+export function makeRemoteCanUseTool(
+  base: CanUseTool | undefined,
+  getMode: () => string,
+): (...a: Parameters<CanUseTool>) => Promise<NonNullable<Awaited<ReturnType<CanUseTool>>>> {
   return async (toolName, input, ctx) => {
     const mode = getMode();
     const d = remotePermission(toolName, mode);
@@ -79,7 +82,9 @@ export function makeRemoteCanUseTool(base: CanUseTool | undefined, getMode: () =
     }
     // Fail closed: with no approver, anything not decided above is denied.
     if (!base) return { behavior: "deny", message: "No approver is configured." };
-    return base(d === "ask" ? builtinFor(toolName) ?? toolName : toolName, input, ctx);
+    // The SDK lets an approver return null after answering out of band; nothing
+    // here does, so a null is an unanswered ask and fails closed.
+    return (await base(d === "ask" ? builtinFor(toolName) ?? toolName : toolName, input, ctx)) ?? { behavior: "deny", message: "No decision was made." };
   };
 }
 
@@ -147,7 +152,7 @@ export function programOf(command: string): string {
 export function createRemoteMcp(o: { exec: Exec; root: string; sessionKey: string }): McpSdkServerConfigWithInstance {
   const files = { exec: o.exec, root: o.root, state: new ReadState() };
   const shell = { exec: o.exec, root: o.root, sessionKey: o.sessionKey, cwd: { value: o.root }, bg: new Map<string, number>() };
-  return createSdkMcpServer({
+  return createSdkMcpServer({ alwaysLoad: true,
     name: REMOTE_MCP_NAME,
     version: "0.1.0",
     tools: [

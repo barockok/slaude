@@ -841,7 +841,7 @@ export function createKbMcp(deps?: BrainToolDeps, opts: { kbs?: () => KbEntry[] 
       ]
     : [];
 
-  return createSdkMcpServer({
+  return createSdkMcpServer({ alwaysLoad: true,
     name: KB_MCP_NAME,
     version: "0.2.0",
     tools: [

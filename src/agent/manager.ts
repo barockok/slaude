@@ -74,6 +74,20 @@ import { GUARDRAILS_DIR, guardrailProtectedDirs } from "../guardrails/integrity"
 import { isProactiveWorkspace, WorkspaceClaims } from "./workspace-claim";
 import { addTokens, PROVISIONAL_OUTPUT_TOKENS, tokensFromUsage, type ModelTokens, type ModelUsageRow, type TokenCounts } from "../background/prices";
 
+
+/**
+ * CLI 0.3.3xx connects MCP servers in the background and defers their tools
+ * behind tool search, so a turn-1 call to a mounted server's tool (the surface
+ * reply, an agent's http MCP) can hit "No such tool available". alwaysLoad
+ * puts every tool in the first prompt and waits (<= 5s) for the connect.
+ */
+function alwaysLoadAll<T extends Record<string, object>>(servers: T): T {
+  const out: Record<string, object> = {};
+  for (const [name, cfg] of Object.entries(servers)) out[name] = { ...cfg, alwaysLoad: true };
+  return out as T;
+}
+
+
 /** Upper bound on waiting for a previous remote handle's job cleanup at boot. */
 const REMOTE_DISPOSE_TIMEOUT_MS = 8_000;
 
@@ -283,12 +297,12 @@ export type PermissionResolver = (
   toolName: string,
   input: Record<string, unknown>,
   ctx: PermissionContext,
-) => ReturnType<CanUseTool>;
+) => Promise<NonNullable<Awaited<ReturnType<CanUseTool>>>>;
 
 /** The SDK's canUseTool context, plus the owner-approval marker the owner
  *  guardrails hook sets: the card is forced (no auto-allow policy), carries
  *  the rule, offers no "always allow" and expires at the deadline. */
-export type PermissionContext = Parameters<CanUseTool>[2] & { ownerApproval?: OwnerApproval };
+export type PermissionContext = Omit<Parameters<CanUseTool>[2], "requestId"> & { requestId?: string; ownerApproval?: OwnerApproval };
 
 /** Returns transport-supplied MCP servers for a fresh session. */
 export type McpResolver = (
@@ -2201,7 +2215,7 @@ export class AgentManager extends EventEmitter {
         // box's environment from nothing (src/box/env.ts) rather than from `env`.
         ...(sandbox ? { spawnClaudeCodeProcess: (o: SpawnOptions) => sandbox.spawn(o) } : {}),
         ...(canUseTool ? { canUseTool } : {}),
-        ...(hasMcpServers ? { mcpServers: mergedMcpServers } : {}),
+        ...(hasMcpServers ? { mcpServers: alwaysLoadAll(mergedMcpServers) } : {}),
         ...(localMcp ? { strictMcpConfig: true } : {}),
         plugins: allPlugins,
         ...(allowedSkills ? { skills: sdkSkillsOption(allowedSkills, pluginPaths.map((p) => p.path)) } : {}),

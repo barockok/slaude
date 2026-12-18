@@ -210,7 +210,7 @@ export function surfaceTools(surface: Surface, opts: SurfaceMcpOpts = {}): Surfa
 
 /** Build an SDK MCP server (`slaude_surface`) from a Surface's declared capabilities. */
 export function createSurfaceMcp(surface: Surface, opts: SurfaceMcpOpts = {}): McpSdkServerConfigWithInstance {
-  return createSdkMcpServer({
+  return createSdkMcpServer({ alwaysLoad: true,
     name: SURFACE_MCP_NAME,
     version: "0.1.0",
     tools: surfaceTools(surface, opts).map((d) => tool(d.name, d.description, d.schema, d.handler)),

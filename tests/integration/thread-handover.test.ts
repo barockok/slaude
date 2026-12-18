@@ -26,7 +26,8 @@ const CHEAP = { input_tokens: 100, output_tokens: 150 };
 /** About 0.60 USD a request. */
 const COSTLY = { input_tokens: 1000, output_tokens: 40_000 };
 /** A deny rule, a wake hook or a permission refusal; any of them means the call did not run. */
-const REFUSED = /denied|refused|not available|haven't granted/i;
+// A hidden tool is refused, or (newer CLIs) not offered at all: "No such tool available".
+const REFUSED = /denied|refused|not available|no such tool|haven't granted/i;
 const FINISH_ARGS = { journal: "handed a thread over" };
 const THREAD = "1700000000.000100";
 const LAST_MESSAGE = "1700000500.000200";

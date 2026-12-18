@@ -34,7 +34,7 @@ type Pending = {
   toolName: string;
   input: Record<string, unknown>;
   suggestions?: PermissionUpdate[];
-  resolve: (r: Awaited<ReturnType<CanUseTool>>) => void;
+  resolve: (r: PermissionDecision) => void;
   /** gate-bus unsubscribe, when a bus is configured. */
   unsub?: () => Promise<void>;
   /** The durable row as written: the click's authorisation inputs and the
@@ -107,7 +107,8 @@ export const FORCED_DECIDERS = "The person who asked, the thread's /1on1 owner, 
 
 export const PERM_REFUSED_TEXT = "Only the person who asked or an approver can decide this.";
 
-export type PermissionDecision = Awaited<ReturnType<CanUseTool>>;
+/** A decision made here. The SDK's `null` (answered out of band) is never ours. */
+export type PermissionDecision = NonNullable<Awaited<ReturnType<CanUseTool>>>;
 
 /** Comma-separated SLAUDE_AUTO_ALLOW_TOOLS → set. Shared by gateway + node.
  *  A memory tool listed under either name (memory_save or its deprecated alias
@@ -804,8 +805,8 @@ export class PermissionGate {
       expiresAt: forced ? Math.min(forced.deadline, Date.now() + PERM_GATE_TTL_MS) : Date.now() + PERM_GATE_TTL_MS,
     });
 
-    let resolveFn!: (r: Awaited<ReturnType<CanUseTool>>) => void;
-    const promise = new Promise<Awaited<ReturnType<CanUseTool>>>((resolve) => {
+    let resolveFn!: (r: PermissionDecision) => void;
+    const promise = new Promise<PermissionDecision>((resolve) => {
       resolveFn = resolve;
     });
     const pend: Pending = {
