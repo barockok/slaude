@@ -283,12 +283,12 @@ export type PermissionResolver = (
   toolName: string,
   input: Record<string, unknown>,
   ctx: PermissionContext,
-) => ReturnType<CanUseTool>;
+) => Promise<NonNullable<Awaited<ReturnType<CanUseTool>>>>;
 
 /** The SDK's canUseTool context, plus the owner-approval marker the owner
  *  guardrails hook sets: the card is forced (no auto-allow policy), carries
  *  the rule, offers no "always allow" and expires at the deadline. */
-export type PermissionContext = Parameters<CanUseTool>[2] & { ownerApproval?: OwnerApproval };
+export type PermissionContext = Omit<Parameters<CanUseTool>[2], "requestId"> & { requestId?: string; ownerApproval?: OwnerApproval };
 
 /** Returns transport-supplied MCP servers for a fresh session. */
 export type McpResolver = (
