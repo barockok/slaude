@@ -87,6 +87,25 @@ function alwaysLoadAll<T extends Record<string, object>>(servers: T): T {
   return out as T;
 }
 
+/**
+ * CLI 0.3.3xx connects MCP servers in the background, so the first model
+ * request can be built before a server's tools exist (the surface reply tool
+ * missing on turn 1). Wait until no server is "pending", bounded so a hung
+ * server or an unanswered status call never holds the turn.
+ */
+async function mcpSettled(q: { mcpServerStatus(): Promise<{ status: string }[]> }, capMs = 10_000): Promise<void> {
+  const deadline = Date.now() + capMs;
+  while (Date.now() < deadline) {
+    try {
+      const st = await Promise.race([q.mcpServerStatus(), new Promise<null>((r) => setTimeout(() => r(null), Math.max(0, deadline - Date.now())))]);
+      if (st === null || !st.some((x) => x.status === "pending")) return;
+    } catch {
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
 /** Upper bound on waiting for a previous remote handle's job cleanup at boot. */
 const REMOTE_DISPOSE_TIMEOUT_MS = 8_000;
 
@@ -1937,6 +1956,7 @@ export class AgentManager extends EventEmitter {
       resolveNext = null;
     };
 
+    let mcpGate: Promise<void> | null = null;
     const promptIterable = (async function* () {
       while (!closed) {
         if (queue.length === 0) {
@@ -1944,6 +1964,8 @@ export class AgentManager extends EventEmitter {
           continue;
         }
         const text = queue.shift()!;
+        // First prompt waits for the CLI to finish connecting MCP servers (see mcpSettled).
+        if (mcpGate) { const g = mcpGate; mcpGate = null; await g; }
         yield {
           type: "user" as const,
           message: { role: "user" as const, content: text },
@@ -2359,9 +2381,9 @@ export class AgentManager extends EventEmitter {
         console.log(`[mgr] query() boot session=${sessionId} model=${model} cwd=${row.working_dir} resume=${!!row.claude_started}`);
         const q = agentSdk.query({ prompt: promptIterable, options });
         live.query = q;
+        if (options.mcpServers && Object.keys(options.mcpServers).length > 0) mcpGate = mcpSettled(q);
         for await (const msg of q as AsyncIterable<SDKMessage>) {
           console.log(`[mgr] sdk msg type=${(msg as any).type} subtype=${(msg as any).subtype ?? "-"}`);
-          if ((msg as any).type === "user" || (msg as any).subtype === "notification") console.log(`[mgr] dbg-tmp ${JSON.stringify(msg).slice(0, 600)}`);
           this.#fanout(sessionId, msg, live);
         }
         console.log(`[mgr] query() exited session=${sessionId}`);
