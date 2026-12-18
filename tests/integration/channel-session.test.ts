@@ -131,7 +131,14 @@ describe.skipIf(!armed)("channel session against the real CLI", () => {
   function transcripts(): string[] {
     const out: string[] = [];
     const walk = (dir: string) => {
-      for (const name of readdirSync(dir)) {
+      // The CLI creates and removes lock directories while this walks: one gone between stat and read is not a transcript.
+      let names: string[];
+      try {
+        names = readdirSync(dir);
+      } catch {
+        return;
+      }
+      for (const name of names) {
         const p = join(dir, name);
         if (p.endsWith(".jsonl")) {
           out.push(p);
