@@ -10,7 +10,7 @@
  *  - `reaction`: no block. One Slack reaction on the agent's own message right after it is posted (`robot_face`,
  *    or `lock` in a locked thread). It names nobody, and the payload is exactly what it is with the setting off.
  *
- * A message posted in a cron job's turn also says so (`scheduled`): `:alarm_clock: Scheduled run` joined to the
+ * A message posted in a cron job's turn also says so (`scheduled`): `:alarm_clock: Sched` joined to the
  * identity part in the one footnote, or an `alarm_clock` reaction beside the identity one. A cron turn is marked at
  * a channel's root too, and its lock owner is the job's (`oauthUser`), since its synthetic session key has no lock row.
  *
@@ -47,7 +47,7 @@ export const PROACTIVE_REACTION = "zap";
 
 /** The scheduled-run mark (a message posted in a cron job's turn): its own emoji, never the proactive zap. */
 export const SCHEDULED_EMOJI = ":alarm_clock:";
-export const SCHEDULED_FOOTNOTE = `${SCHEDULED_EMOJI} Scheduled run`;
+export const SCHEDULED_FOOTNOTE = `${SCHEDULED_EMOJI} Sched`;
 export const SCHEDULED_REACTION = "alarm_clock";
 /** Joins the identity part and the scheduled part of one footnote. */
 const FOOTNOTE_JOIN = " | ";
@@ -101,8 +101,10 @@ export async function identityMarkFor(kind: OutboundKind, sentThread: string | n
     mode === "reaction"
       ? { form: "reaction", name: identityReaction(locked), ...(scheduled ? { also: [SCHEDULED_REACTION] } : {}) }
       : { form: "footnote", text: scheduled ? `${identityFootnote(locked)}${FOOTNOTE_JOIN}${SCHEDULED_FOOTNOTE}` : identityFootnote(locked) };
-  // A cron turn waives the thread requirement and names its lock owner from the job, not from a lock row.
-  if (scheduled) return make(scheduled.lockedUser ?? null);
+  // A cron turn waives the thread requirement. The job's own lock owner wins; else a real thread's lock row names who the
+  // turn runs as (a job set up in a normal thread that was locked later), and a root has no lock row.
+  if (scheduled?.lockedUser) return make(scheduled.lockedUser);
+  if (scheduled && !(isSlackTs(sentThread) && lockThread && isSlackTs(lockThread.threadTs))) return make(null);
   if (!isSlackTs(sentThread)) return NONE;
   if (!lockThread || !isSlackTs(lockThread.threadTs)) return make(null);
   try {

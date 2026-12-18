@@ -38,8 +38,8 @@ beforeAll(() => ensureHome());
 const ctxBlock = (t: string) => ({ type: "context", block_id: FOOTNOTE_BLOCK_ID, elements: [{ type: "mrkdwn", text: t }] });
 const last = (m: any) => m.blocks?.[m.blocks.length - 1];
 const settle = () => __settleIdentityReactionsForTests();
-const AGENT_SCHED = ctxBlock(":robot_face: Agent identity | :alarm_clock: Scheduled run");
-const LOCK_SCHED = ctxBlock(":lock: 1on1 with <@U0OWNER> | :alarm_clock: Scheduled run");
+const AGENT_SCHED = ctxBlock(":robot_face: Agent identity | :alarm_clock: Sched");
+const LOCK_SCHED = ctxBlock(":lock: 1on1 with <@U0OWNER> | :alarm_clock: Sched");
 
 function recorder() {
   const posts: any[] = [];
@@ -74,18 +74,24 @@ describe("the footnote form", () => {
     const r = recorder();
     await new SlackSurface(r.client, binding()).reply({ text: "hi" });
     expect(last(r.posts[0])).toEqual(AGENT_SCHED);
-    expect(SCHEDULED_FOOTNOTE).toBe(":alarm_clock: Scheduled run");
+    expect(SCHEDULED_FOOTNOTE).toBe(":alarm_clock: Sched");
   });
   test("channel root, job with a lock owner: lock plus mention", async () => {
     const r = recorder();
     await new SlackSurface(r.client, binding({ scheduled: { lockedUser: "U0OWNER" } })).reply({ text: "hi" });
     expect(last(r.posts[0])).toEqual(LOCK_SCHED);
   });
-  test("no one_on_one_locks row is consulted for the lock owner", async () => {
+  test("a job with no owner in a thread that was locked later shows the lock owner", async () => {
     await OneOnOne.lock({ channelId: "C1", threadTs: "123.456", lockedUser: "U0OTHER", createdBy: "U0OTHER" });
     const r = recorder();
     await new SlackSurface(r.client, binding({ threadRef: "123.456" })).reply({ text: "hi" });
-    expect(last(r.posts[0])).toEqual(AGENT_SCHED);
+    expect(JSON.stringify(last(r.posts[0]))).toContain("1on1 with <@U0OTHER>");
+  });
+  test("the job's own owner wins over a lock row", async () => {
+    await OneOnOne.lock({ channelId: "C1", threadTs: "123.456", lockedUser: "U0OTHER", createdBy: "U0OTHER" });
+    const r = recorder();
+    await new SlackSurface(r.client, binding({ threadRef: "123.456", scheduled: { lockedUser: "U0OWNER" } })).reply({ text: "hi" });
+    expect(last(r.posts[0])).toEqual(LOCK_SCHED);
   });
   test("in a real thread: same rule", async () => {
     const r = recorder();
@@ -118,7 +124,7 @@ describe("the footnote form", () => {
     const r = recorder();
     await new SlackSurface(r.client, binding()).reply({ text: "a".repeat(3500) });
     expect(r.posts[0].blocks).toBeUndefined();
-    expect(r.posts[0].text.endsWith("\n\n:robot_face: _Agent identity | :alarm_clock: Scheduled run_")).toBe(true);
+    expect(r.posts[0].text.endsWith("\n\n:robot_face: _Agent identity | :alarm_clock: Sched_")).toBe(true);
   });
 });
 
