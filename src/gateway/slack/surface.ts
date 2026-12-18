@@ -68,14 +68,14 @@ export class SlackSurface implements Surface {
 
   /** `kind`: the agent's chat message (carries the identity mark when on); null: the runtime's own text. */
   async #post(text: string, kind: OutboundKind | null = null): Promise<string> {
-    const am = await agentMessage(text, { kind, sentThread: this.#b.threadRef, lockThread: this.#thread() });
+    const am = await agentMessage(text, { kind, sentThread: this.#b.threadRef, lockThread: this.#thread(), ...(this.#b.scheduled ? { scheduled: this.#b.scheduled } : {}) });
     const r = await this.#client.chat.postMessage({ channel: this.#b.conversationId, thread_ts: this.#b.threadRef, ...am.message, mrkdwn: true }); // outbound: surface reply, edit and upload caption through deliver(); runtime and tracker text through outbound() too
     markPosted(this.#client, am.mark, this.#b.conversationId, String(r.ts));
     return String(r.ts);
   }
 
   async #update(ref: string, text: string, kind: OutboundKind | null = null): Promise<void> {
-    const am = await agentMessage(text, { kind, sentThread: this.#b.threadRef, lockThread: this.#thread(), update: true });
+    const am = await agentMessage(text, { kind, sentThread: this.#b.threadRef, lockThread: this.#thread(), update: true, ...(this.#b.scheduled ? { scheduled: this.#b.scheduled } : {}) });
     await this.#client.chat.update({ channel: this.#b.conversationId, ts: ref, ...am.message }); // outbound: surface reply, edit and upload caption through deliver(); runtime and tracker text through outbound() too
     markPosted(this.#client, am.mark, this.#b.conversationId, ref);
   }

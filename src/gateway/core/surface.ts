@@ -86,6 +86,8 @@ export interface SessionBinding {
   sessionId?: string;
   /** Nobody is in this turn (a wake): an owner approve rule is a deny. */
   unattended?: boolean;
+  /** Set for a cron job's turn: its posts say they are a scheduled run (`lockedUser`: the job's /1on1 lock owner). */
+  scheduled?: { lockedUser?: string | null };
   /** The Slack app the session posts as (a held reply's card goes out as it). */
   appId?: string;
   /** The turn's abort: a held reply is not posted after its turn stopped. */
