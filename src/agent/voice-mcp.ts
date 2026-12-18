@@ -285,7 +285,7 @@ export const voiceHandlers = {
 };
 
 export function createVoiceMcp(sessionId: string, host: VoiceHost, calls: VoiceCalls): McpSdkServerConfigWithInstance {
-  return createSdkMcpServer({
+  return createSdkMcpServer({ alwaysLoad: true,
     name: VOICE_MCP_NAME,
     version: "0.1.0",
     tools: [

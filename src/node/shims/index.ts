@@ -77,7 +77,7 @@ const errResult = (text: string): ToolResult => ({ content: [{ type: "text", tex
 
 function shimServer(contract: ServerContract, sessionId: string, deps: ShimDeps): McpServerConfig {
   const segment = REST_SERVER_SEGMENT[contract.server]!;
-  return createSdkMcpServer({
+  return createSdkMcpServer({ alwaysLoad: true,
     name: contract.server,
     version: "0.1.0",
     tools: shimMountedTools(contract).map((t) =>

@@ -311,7 +311,7 @@ export const skillHandlers = makeSkillHandlers();
 export function createSkillsMcp(personaName?: string): McpSdkServerConfigWithInstance {
   const handlers = makeSkillHandlers(personaName);
   const c = skillsContract.tools;
-  return createSdkMcpServer({
+  return createSdkMcpServer({ alwaysLoad: true,
     name: SKILLS_MCP_NAME,
     version: "0.1.0",
     tools: [

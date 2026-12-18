@@ -122,11 +122,6 @@ d(`a boxed session end to end on tier ${tier}`, () => {
         h.delete("content-length");
         // Each request on its own connection: a kept connection the mock closed meanwhile fails the request (and the turn).
         const body = req.method === "GET" ? undefined : new Uint8Array(await req.arrayBuffer());
-        try {
-          const raw = body ? new TextDecoder().decode(body) : "";
-          const j = JSON.parse(raw);
-          console.log(`[dbg-tools] enc=${req.headers.get("content-encoding")} ${u.pathname} tools=${Array.isArray(j.tools) ? j.tools.map((t: any) => t.name).join(",") : "none"}`);
-        } catch (e) { console.log(`[dbg-tools] parse fail enc=${req.headers.get("content-encoding")} ${u.pathname} len=${body?.length} ${String(e).slice(0, 80)}`); }
         return fetch(`${MOCK}${u.pathname}${u.search}`, { method: req.method, headers: h, ...(body ? { body } : {}), keepalive: false } as RequestInit);
       },
     });

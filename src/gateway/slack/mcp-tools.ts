@@ -828,7 +828,7 @@ export const adminHandlers = {
 export function createSlackMcp(ctx: SlackContext, sessionId?: string): McpSdkServerConfigWithInstance {
   const voiceQuiet = () => !!sessionId && voiceTurns.active(sessionId);
   const c = slackContract.tools;
-  return createSdkMcpServer({
+  return createSdkMcpServer({ alwaysLoad: true,
     name: SLACK_MCP_NAME,
     version: "0.1.0",
     tools: [
@@ -867,7 +867,7 @@ export const RUNTIME_MCP_NAME = runtimeContract.server;
  *  come from the shared contract (src/tools/contracts). */
 export function createRuntimeMcp(ctx: SlackContext): McpSdkServerConfigWithInstance {
   const c = runtimeContract.tools;
-  return createSdkMcpServer({
+  return createSdkMcpServer({ alwaysLoad: true,
     name: RUNTIME_MCP_NAME,
     version: "0.1.0",
     tools: [
@@ -933,6 +933,6 @@ export function connectTools(deps: ConnectDeps) {
 }
 
 export function createConnectMcp(deps: ConnectDeps): McpSdkServerConfigWithInstance {
-  return createSdkMcpServer({ name: CONNECT_MCP_NAME, version: "0.1.0", tools: connectTools(deps) });
+  return createSdkMcpServer({ alwaysLoad: true, name: CONNECT_MCP_NAME, version: "0.1.0", tools: connectTools(deps) });
 }
 

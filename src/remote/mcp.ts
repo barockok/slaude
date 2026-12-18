@@ -152,7 +152,7 @@ export function programOf(command: string): string {
 export function createRemoteMcp(o: { exec: Exec; root: string; sessionKey: string }): McpSdkServerConfigWithInstance {
   const files = { exec: o.exec, root: o.root, state: new ReadState() };
   const shell = { exec: o.exec, root: o.root, sessionKey: o.sessionKey, cwd: { value: o.root }, bg: new Map<string, number>() };
-  return createSdkMcpServer({
+  return createSdkMcpServer({ alwaysLoad: true,
     name: REMOTE_MCP_NAME,
     version: "0.1.0",
     tools: [

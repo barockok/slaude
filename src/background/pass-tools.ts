@@ -410,5 +410,5 @@ export function createPassMcpServer(
   const tools = [...passTools(ctx).filter((t) => (base as readonly string[]).includes(t.name)), ...extra];
   const names = tools.map((t) => t.name);
   if (new Set(names).size !== names.length) throw new Error(`slaude_pass: duplicate tool name in ${names.join(", ")}`);
-  return { server: createSdkMcpServer({ name: PASS_MCP_NAME, version: "0.1.0", tools }), toolIds: names.map(passToolId) };
+  return { server: createSdkMcpServer({ alwaysLoad: true, name: PASS_MCP_NAME, version: "0.1.0", tools }), toolIds: names.map(passToolId) };
 }
