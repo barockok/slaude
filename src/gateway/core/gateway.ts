@@ -546,6 +546,8 @@ export function bindingFor(ctx: SlackContext): SessionBinding {
     // A wake's turn has nobody to approve a held reply.
     get unattended() { return !!ctx.wake || ctx.unattended === true; },
     get appId() { return ctx.apiAppId; },
+    // A cron job's turn (not a wake or hand-over, which carry no job id): its posts say they are scheduled.
+    get scheduled() { return ctx.origin === "cron" && ctx.cronJobId ? { lockedUser: ctx.cronOauthUser ?? null } : undefined; },
     get turnSignal() { return ctx.turnSignal?.(); },
     get turnDeadline() { return ctx.turnDeadline; },
     // The session row's folder (on a node-claimed session too: the gateway made the row and a node
@@ -1216,6 +1218,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         personaId: jobPersonaId,
         origin: "cron",
         cronJobId: job.id,
+        ...(job.oauthUser ? { cronOauthUser: job.oauthUser } : {}),
       };
       ctx.requestApproval = (req) =>
         approvals.request({

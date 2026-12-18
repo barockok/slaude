@@ -116,6 +116,8 @@ export type SlackContext = {
   origin?: TurnOrigin;
   /** The cron job this turn runs for (mono: set when the job fires): its stored boundary is the turn's place (memory places, rc.46). */
   cronJobId?: string;
+  /** A cron turn: the job's /1on1 lock owner (its identity mark names them; the synthetic session key has no lock row). */
+  cronOauthUser?: string;
   /** Who sent the messages the running turn holds (mono: delivered since the
    *  turn began; a node: the job's recorded senders). Null or absent =
    *  unknown, which refuses a profile write. */
@@ -141,6 +143,9 @@ export type SlackContext = {
   sessionId?: string;
 };
 
+/** The scheduled-run input of a cron job's turn (see identity-mark.ts); nothing for any other turn. */
+const sched = (ctx: SlackContext) => (ctx.origin === "cron" && ctx.cronJobId ? { scheduled: { lockedUser: ctx.cronOauthUser ?? null } } : {});
+
 export const SLACK_MCP_NAME = slackContract.server;
 
 export const slackHandlers = {
@@ -148,13 +153,13 @@ export const slackHandlers = {
     try {
       const opts = outOpts(ctx, "reply");
       const update = async (ts: string, t: string, m?: DeliverMeta) => {
-        const am = await agentMessage(t, { kind: m?.notice ? null : "reply", sentThread: sentOf(ctx), lockThread: opts.thread, update: true });
+        const am = await agentMessage(t, { kind: m?.notice ? null : "reply", sentThread: sentOf(ctx), lockThread: opts.thread, update: true, ...sched(ctx) });
         await ctx.client.chat.update({ channel: ctx.channel, ts, ...am.message }); // outbound: legacy slack tool, through deliver()
         markPosted(ctx.client, am.mark, ctx.channel, ts);
       };
       const r = await deliver(text, opts, {
         post: async (t, m) => {
-          const am = await agentMessage(t, { kind: m?.notice ? null : "reply", sentThread: sentOf(ctx), lockThread: opts.thread });
+          const am = await agentMessage(t, { kind: m?.notice ? null : "reply", sentThread: sentOf(ctx), lockThread: opts.thread, ...sched(ctx) });
           const p = await ctx.client.chat.postMessage({ // outbound: legacy slack tool, through deliver()
             channel: ctx.channel,
             thread_ts: ctx.postTarget === "channel" ? undefined : ctx.threadTs,
@@ -177,7 +182,7 @@ export const slackHandlers = {
     try {
       const opts = outOpts(ctx, "edit");
       const write = async (t: string, m?: DeliverMeta) => {
-        const am = await agentMessage(t, { kind: m?.notice ? null : "edit", sentThread: sentOf(ctx), lockThread: opts.thread, update: true });
+        const am = await agentMessage(t, { kind: m?.notice ? null : "edit", sentThread: sentOf(ctx), lockThread: opts.thread, update: true, ...sched(ctx) });
         await ctx.client.chat.update({ channel: ctx.channel, ts, ...am.message }); // outbound: legacy slack tool, through deliver()
         markPosted(ctx.client, am.mark, ctx.channel, ts);
         return ts;
@@ -406,14 +411,14 @@ export const slackHandlers = {
       const opts = { ...outOpts(ctx, "post_message", channel), destThread: thread_ts ?? null };
       const r = await deliver(text, opts, {
         post: async (t, m) => {
-          const am = await agentMessage(t, { kind: m?.notice ? null : "post_message", sentThread: thread_ts, lockThread: opts.thread });
+          const am = await agentMessage(t, { kind: m?.notice ? null : "post_message", sentThread: thread_ts, lockThread: opts.thread, ...sched(ctx) });
           const p = await ctx.client.chat.postMessage({ channel, ...am.message, mrkdwn: true, ...replyOpts }); // outbound: legacy slack tool, through deliver()
           where = String(p.channel ?? channel);
           markPosted(ctx.client, am.mark, where, String(p.ts));
           return String(p.ts);
         },
         edit: async (ts, t, m) => {
-          const am = await agentMessage(t, { kind: m?.notice ? null : "post_message", sentThread: thread_ts, lockThread: opts.thread, update: true });
+          const am = await agentMessage(t, { kind: m?.notice ? null : "post_message", sentThread: thread_ts, lockThread: opts.thread, update: true, ...sched(ctx) });
           await ctx.client.chat.update({ channel: where, ts, ...am.message }); // outbound: legacy slack tool, through deliver()
           markPosted(ctx.client, am.mark, where, ts);
         },
