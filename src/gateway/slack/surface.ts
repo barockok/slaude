@@ -205,7 +205,7 @@ export class SlackSurface implements Surface {
     // Confined to the session's working directory: the descriptor checked here is the one streamed.
     let workingDir: string | undefined;
     try { workingDir = await this.#b.workingDir?.(); } catch { workingDir = undefined; }
-    const file = openConfined(path, workingDir);
+    const file = openConfined(path, workingDir, this.#b.sessionId);
     // uploadV2 reads the whole stream into memory: a lower cap than the direct path's.
     const max = env.uploadColocatedMaxBytes();
     if (file.size > max) {
