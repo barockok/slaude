@@ -122,6 +122,7 @@ d(`a boxed session end to end on tier ${tier}`, () => {
         h.delete("content-length");
         // Each request on its own connection: a kept connection the mock closed meanwhile fails the request (and the turn).
         const body = req.method === "GET" ? undefined : new Uint8Array(await req.arrayBuffer());
+        try { const j = JSON.parse(new TextDecoder().decode(body)); if (Array.isArray(j.tools)) console.log(`[dbg-tools] ${j.tools.map((t: any) => t.name).join(",")}`); } catch {}
         return fetch(`${MOCK}${u.pathname}${u.search}`, { method: req.method, headers: h, ...(body ? { body } : {}), keepalive: false } as RequestInit);
       },
     });
