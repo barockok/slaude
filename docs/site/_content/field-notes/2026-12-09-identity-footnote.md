@@ -87,3 +87,5 @@ A message posted in a cron job's turn says it is a scheduled run. A job aimed at
 For a cron turn the thread requirement is waived, so the mark appears at a channel root too. The lock owner is the job's own `oauthUser`, not a `one_on_one_locks` lookup, because the synthetic key has no lock row; a job in a real thread follows the same rule so both targets read alike. An edit keeps the footnote text and adds no reaction. `proactive_post` is untouched and never gets the scheduled part. A wake or hand-over turn has no cron job id, so it is unchanged. A text too long for a block still falls back to the italic last line, which then holds both parts.
 
 Open: a turn run on a node reaches the tool plane through the signed job token, which carries `origin` but no cron job id or lock owner, so it is not marked yet. That needs two new signed claims.
+
+Open: a thread-target job that fires while a human conversation holds the same session live posts with that session's earlier context (routes are bound at session boot), so it is not marked until the session restarts. A root-target job has its own session and is always marked.
