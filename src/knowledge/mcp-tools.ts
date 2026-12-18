@@ -528,7 +528,22 @@ export const brainHandlers = {
       return err(humanizeBrainError("search", e));
     }
   },
-  kb_get_page: (p: { slug: string }, d: BrainToolDeps) => runRead("get_page", { slug: p.slug }, d),
+  kb_get_page: async (p: { slug: string }, d: BrainToolDeps): Promise<ToolResult> => {
+    // With places on, the turn's scope writes to its place, and a slug can also live in the persona's slice (an older page).
+    // Read the place alone first (never wider than the scope the turn already has); only a miss falls back to the generic read.
+    try {
+      const scope = await d.scope();
+      if (hasPlacePrefix(scope.sourceId) && scope.allowedSources.includes(scope.sourceId)) {
+        const hit = await getPageOrNull(d.call ?? brainCall, p.slug, { ...scope, allowedSources: [scope.sourceId] });
+        if (hit !== null && hit !== undefined) return asJson(hit);
+      }
+    } catch (e) {
+      // A miss is not an error: the local engine carries `code`, a remote brain drops it and keeps only the message.
+      const miss = (e as { code?: string })?.code === "page_not_found" || /page not found/i.test(e instanceof Error ? e.message : String(e));
+      if (!miss) return err(humanizeBrainError("get_page", e));
+    }
+    return runRead("get_page", { slug: p.slug }, d);
+  },
   kb_list_pages: (p: { type?: string; tag?: string; limit?: number }, d: BrainToolDeps) =>
     runRead("list_pages", { ...p }, d),
   kb_graph: async (p: { slug: string }, d: BrainToolDeps): Promise<ToolResult> => {
