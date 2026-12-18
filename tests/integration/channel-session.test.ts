@@ -29,7 +29,8 @@ const CHEAP = { input_tokens: 100, output_tokens: 150 };
 const COSTLY = { input_tokens: 1000, output_tokens: 40_000 };
 const LOW_CAP = 0.25;
 /** A deny rule, a wake hook or a permission refusal; any of them means the call did not run. */
-const REFUSED = /denied|refused|not available|haven't granted/i;
+// A hidden tool is refused, or (newer CLIs) not offered at all: "No such tool available".
+const REFUSED = /denied|refused|not available|no such tool|haven't granted/i;
 const FINISH_ARGS = { journal: "nothing to do yet" };
 
 /**
@@ -486,7 +487,10 @@ describe.skipIf(!armed)("channel session against the real CLI", () => {
       await plan({ steps: [], usage: CHEAP });
       const resumed = await headless("BUDGET-TWO cheap", { resume: first.session_id, maxBudgetUsd: LOW_CAP });
       expect(resumed.subtype).toBe("success");
-      expect(resumed.total_cost_usd).toBeLessThan(LOW_CAP);
+      // Newer CLIs report a resumed run's total_cost_usd cumulative (the earlier
+      // turns included); older ones started it at zero. What this run itself
+      // spent is the difference either way.
+      expect(resumed.total_cost_usd - first.total_cost_usd).toBeLessThan(LOW_CAP);
 
       // The same cap does stop a resumed run that overspends by itself, and
       // the cost it reports is this process's alone.

@@ -18,10 +18,13 @@ beforeAll(async () => {
   r = JSON.parse(out.trim().split("\n").pop()!);
 }, 90_000);
 
+// Newer CLIs prefix a hook's deny reason ("PreToolUse:Bash hook error: <reason>").
+const reasons = (results: string[]) => results.map((t) => t.replace(/^PreToolUse:[^ ]+ hook error: /, ""));
+
 describe("SDK PreToolUse pins (owner tool approve)", () => {
   test("a hook that awaits (a card) inside its matcher timeout decides: its deny is honoured", () => {
     expect(r.awaitDeny!.ran).toBe(false);
-    expect(r.awaitDeny!.toolResults).toEqual(["held: denied"]);
+    expect(reasons(r.awaitDeny!.toolResults)).toEqual(["held: denied"]);
   });
 
   test("past the matcher timeout the hook's signal aborts and the tool does not run (no fall-through allow)", () => {
@@ -35,7 +38,7 @@ describe("SDK PreToolUse pins (owner tool approve)", () => {
 
   test("a deny from one hook wins over a slower allow from another (hooks run concurrently)", () => {
     expect(r.concurrentDeny!.ran).toBe(false);
-    expect(r.concurrentDeny!.toolResults).toEqual(["other hook"]);
+    expect(reasons(r.concurrentDeny!.toolResults)).toEqual(["other hook"]);
   });
 
   test("an allow from the hook skips canUseTool (one card, not two, in default mode)", () => {

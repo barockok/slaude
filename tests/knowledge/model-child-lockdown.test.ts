@@ -22,16 +22,20 @@ async function captureArgv(): Promise<{ think: string[]; ingest: string[] }> {
   return JSON.parse(out.trim().split("\n").pop()!);
 }
 
+// The CLI argv spells a flag either `--name value` or `--name=value` (newer SDKs use the latter).
 const flag = (argv: string[], name: string): string | undefined => {
+  const eq = argv.find((a) => a.startsWith(`${name}=`));
+  if (eq !== undefined) return eq.slice(name.length + 1);
   const i = argv.indexOf(name);
   return i < 0 ? undefined : argv[i + 1];
 };
+const hasFlag = (argv: string[], name: string): boolean => argv.includes(name) || argv.some((a) => a.startsWith(`${name}=`));
 
 describe("gateway model children: tool lockdown (argv the SDK passes the CLI)", async () => {
   const argv = await captureArgv();
 
   test("kb_think synthesis disables every built-in tool", () => {
-    expect(argv.think).toContain("--tools");
+    expect(hasFlag(argv.think, "--tools")).toBe(true);
     expect(flag(argv.think, "--tools")).toBe("");
   });
 
