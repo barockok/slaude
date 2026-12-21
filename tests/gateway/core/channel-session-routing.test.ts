@@ -7,6 +7,8 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import * as KbCommand from "../../../src/knowledge/kb-command";
+import { parseSlashCommand } from "../../../src/gateway/slack/commands";
 import { createGateway, panelDispatchMeta, type GatewayOptions } from "../../../src/gateway/core/gateway";
 import { AgentManager, WakeBusyError } from "../../../src/agent/manager";
 import { MUST_REPLY_INSTRUCTION } from "../../../src/agent/must-reply";
@@ -244,6 +246,93 @@ describe("channel session routing", () => {
       const g = makeGw({ wakeNow: w.fn });
       await g.emit("message", rootArgs(g, `<@${BOT}> /heartbeat now`, { channel: "C4", user: "U0SOMEONE" }));
       expect(w.calls).toEqual([]);
+      expect(priv(g)).toContain("only this agent's manager");
+      expect(g.ephemerals[0].user).toBe("U0SOMEONE");
+      expect(g.posts).toHaveLength(0);
+    });
+  });
+
+  describe("/kb", () => {
+    beforeEach(() => writeSoulFixture({ ...WORLD, trusted: ["C1", "C2", "C4"] }));
+    const priv = (g: Gw) => g.ephemerals.map((p: any) => String(p.text)).join(" ");
+
+    it("parses status, refresh and refresh <label>", () => {
+      expect(parseSlashCommand("/kb")).toEqual({ kind: "kb", action: "status" });
+      expect(parseSlashCommand("/kb status")).toEqual({ kind: "kb", action: "status" });
+      expect(parseSlashCommand("/kb refresh")).toEqual({ kind: "kb", action: "refresh" });
+      expect(parseSlashCommand("/kb refresh Docs")).toEqual({ kind: "kb", action: "refresh", label: "Docs" });
+      expect(parseSlashCommand("/kb refresh a b")).toBeNull();
+      expect(parseSlashCommand("/kb nonsense")).toBeNull();
+    });
+
+    it("the manager gets status privately", async () => {
+      const g = makeGw();
+      await g.emit("message", rootArgs(g, `<@${BOT}> /kb status`, { channel: "C4" }));
+      expect(priv(g)).toMatch(/Knowledge bases|No knowledge bases/);
+      expect(g.ephemerals[0].user).toBe(SENDER);
+      expect(g.posts).toHaveLength(0);
+      expect(g.sends).toHaveLength(0);
+    });
+
+    it("an unknown label says so and refreshes nothing", async () => {
+      const g = makeGw();
+      await g.emit("message", rootArgs(g, `<@${BOT}> /kb refresh nope-kb`, { channel: "C4" }));
+      expect(priv(g)).toContain("No knowledge base named `nope-kb`");
+      expect(g.posts).toHaveLength(0);
+    });
+
+    it("/kb refresh answers at once, then posts the results privately when the refresh ends", async () => {
+      let finish!: (t: string) => void;
+      const done = new Promise<string>((r) => (finish = r));
+      const spy = spyOn(KbCommand, "startKbRefresh").mockReturnValue({ first: "Refreshing 2 knowledge bases.", started: true, done });
+      try {
+        const g = makeGw();
+        await g.emit("message", rootArgs(g, `<@${BOT}> /kb refresh`, { channel: "C4" }));
+        expect(spy).toHaveBeenCalledWith(undefined);
+        expect(priv(g)).toBe("Refreshing 2 knowledge bases.");
+        finish("Knowledge refresh done:\n- `docs`: imported (aaaaaaa to bbbbbbb)");
+        await tick();
+        await tick();
+        expect(g.ephemerals).toHaveLength(2);
+        expect(String(g.ephemerals[1].text)).toContain("`docs`: imported");
+        expect(g.ephemerals.every((e: any) => e.user === SENDER)).toBe(true);
+        expect(g.posts).toHaveLength(0);
+        expect(g.sends).toHaveLength(0);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it("/kb refresh <label> passes the label through", async () => {
+      const spy = spyOn(KbCommand, "startKbRefresh").mockReturnValue({ first: "Refreshing 1 knowledge base.", started: false, done: Promise.resolve("") });
+      try {
+        const g = makeGw();
+        await g.emit("message", rootArgs(g, `<@${BOT}> /kb refresh docs`, { channel: "C4" }));
+        expect(spy).toHaveBeenCalledWith("docs");
+        expect(priv(g)).toBe("Refreshing 1 knowledge base.");
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it.each(["/kb status", "/kb refresh"])("with a remote brain, %s says the brain server manages KBs", async (cmd) => {
+      const g = makeGw();
+      const prev = process.env.SLAUDE_BRAIN_MODE;
+      process.env.SLAUDE_BRAIN_MODE = "remote";
+      try {
+        await g.emit("message", rootArgs(g, `<@${BOT}> ${cmd}`, { channel: "C4" }));
+      } finally {
+        if (prev === undefined) delete process.env.SLAUDE_BRAIN_MODE;
+        else process.env.SLAUDE_BRAIN_MODE = prev;
+      }
+      expect(priv(g)).toContain("managed by the brain server");
+      expect(g.ephemerals[0].user).toBe(SENDER);
+      expect(g.posts).toHaveLength(0);
+    });
+
+    it.each(["/kb status", "/kb refresh"])("anyone but the manager is refused: %s", async (cmd) => {
+      const g = makeGw();
+      await g.emit("message", rootArgs(g, `<@${BOT}> ${cmd}`, { channel: "C4", user: "U0SOMEONE" }));
       expect(priv(g)).toContain("only this agent's manager");
       expect(g.ephemerals[0].user).toBe("U0SOMEONE");
       expect(g.posts).toHaveLength(0);

@@ -52,6 +52,8 @@ export interface InstallOptions {
   update?: boolean;
   frozen?: boolean;
   check?: boolean;
+  /** Install plugins and skills only: no KB is cloned or updated, and the lock keeps its KB entries. */
+  skipKnowledge?: boolean;
   log?: (msg: string) => void;
   warn?: (msg: string) => void;
   error?: (msg: string) => void;
@@ -71,14 +73,14 @@ function sanitizePathSegment(segment: string): string {
 // stays on the same filesystem. Container deploys often subPath-mount
 // $SLAUDE_HOME/{.claude,skills,knowledge} as separate volumes, so a single
 // $SLAUDE_HOME/.tmp would cross devices (EXDEV).
-function siblingTmpdir(destParent: string): string {
+export function siblingTmpdir(destParent: string): string {
   mkdirSync(destParent, { recursive: true });
   const d = join(destParent, ".tmp");
   mkdirSync(d, { recursive: true });
   return d;
 }
 
-function copyDirContents(srcDir: string, targetDir: string): void {
+export function copyDirContents(srcDir: string, targetDir: string): void {
   mkdirSync(targetDir, { recursive: true });
   for (const file of readdirSync(srcDir)) {
     const s = join(srcDir, file);
@@ -143,6 +145,7 @@ function install(opts: InstallOptions): number {
     knowledge: {},
   });
   let lock: Lockfile = onDisk?.version === 1 && !update ? onDisk : freshLock();
+  if (opts.skipKnowledge && onDisk?.version === 1) lock.knowledge = { ...onDisk.knowledge };
   const readLock: AnyLockfile = lockV2 ?? lock;
 
   if (opts.check) {
@@ -386,7 +389,7 @@ function install(opts: InstallOptions): number {
     }
   }
 
-  for (const [, group] of kbGroups) {
+  for (const [, group] of opts.skipKnowledge ? [] : kbGroups) {
     const lockEntry = lock.knowledge[group.kbs[0]!.label];
     const cloneDir = mkdtempSync(join(siblingTmpdir(knowledgeDir), "slaude-install-"));
     try {

@@ -16,6 +16,7 @@ export const SITES = [
   { id: "gateway.heartbeat_status.manager_same", group: 13, kind: "same", where: "/heartbeat status: the speaker is the heartbeat recipient" },
   { id: "gateway.heartbeat_now.role", group: 13, kind: "role", where: "/heartbeat now: manager role" },
   { id: "gateway.heartbeat_now.manager_same", group: 13, kind: "same", where: "/heartbeat now: the speaker is the heartbeat recipient" },
+  { id: "gateway.kb.role", group: 13, kind: "role", where: "/kb status and /kb refresh: manager role (backup manager included)" },
   { id: "gateway.agent_connect.lock_owner", group: 13, kind: "same", where: "agent connect_mcp tool: speaker owns the 1on1 lock" },
   { id: "gateway.agent_connect.role", group: 13, kind: "role", where: "agent connect_mcp tool: global scope needs the manager role" },
   { id: "gateway.connect_card.lock_owner", group: 13, kind: "same", where: "connect card click: clicker owns the 1on1 lock" },

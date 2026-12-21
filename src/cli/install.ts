@@ -1,5 +1,9 @@
 // slaude install — dependency manifest installer.
-// Usage: bun src/cli/install.ts [--update] [--frozen] [--check] [--plugin-root <dir>]
+// Usage: bun src/cli/install.ts [--update] [--frozen] [--check] [--skip-knowledge] [--plugin-root <dir>]
+//
+// --skip-knowledge installs plugins and skills but clones and updates no KB.
+// Knowledge bases are then fetched by the nightly cycle, by `/kb refresh`, or
+// at boot when one is declared but missing on disk (src/knowledge/kb-refresh.ts).
 //
 // --plugin-root (or SLAUDE_PLUGIN_ROOT) installs plugins under that directory
 // instead of $SLAUDE_HOME/.claude: the image-owned location a node reads, baked
@@ -37,6 +41,7 @@ export async function main(
     update: argv.includes("--update"),
     frozen: argv.includes("--frozen"),
     check: argv.includes("--check"),
+    skipKnowledge: argv.includes("--skip-knowledge"),
   });
 }
 

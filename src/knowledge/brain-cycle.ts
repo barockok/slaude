@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { brainAdminCall, getBrain } from "./brain";
 import { embedStaleChunks } from "./brain-backfill";
-import { syncKbWikis, type KbSyncResult } from "./brain-sync";
+import { refreshKbs, type KbRefreshResult } from "./kb-refresh";
 import { loadKbs } from "./loader";
 import { kbSourceId } from "./scope";
 
@@ -10,7 +10,7 @@ import { kbSourceId } from "./scope";
  * Nightly brain maintenance — the slice of gbrain's dream cycle that runs
  * without API keys and inside slaude's process (PGLite is single-writer, so
  * an external `gbrain dream` subprocess can't run while the server holds the
- * engine). Phases: KB wiki re-sync → graph/timeline extraction per wiki →
+ * engine). Phases: KB refresh (fetch, import what changed) → graph/timeline extraction per wiki →
  * orphan report → purge of expired soft-deletes.
  */
 
@@ -22,7 +22,8 @@ export interface ExtractPhaseResult {
 }
 
 export interface MaintenanceReport {
-  kbSync: KbSyncResult[];
+  /** Per-KB fetch and import; empty when a refresh was already running. */
+  kbSync: KbRefreshResult[];
   extract: ExtractPhaseResult[];
   embed: { ok: boolean; embedded?: number; skipped?: boolean; error?: string };
   orphans: { ok: boolean; count?: number; error?: string };
@@ -52,7 +53,9 @@ async function extractWiki(sourceId: string, dir: string): Promise<ExtractPhaseR
 }
 
 export async function runNightlyMaintenance(): Promise<MaintenanceReport> {
-  const kbSync = await syncKbWikis();
+  // Fetch each KB and import only what changed (the old phase re-imported with no fetch).
+  const refreshed = await refreshKbs();
+  const kbSync = refreshed.status === "ran" ? refreshed.results : [];
 
   const extract: ExtractPhaseResult[] = [];
   for (const kb of loadKbs()) {

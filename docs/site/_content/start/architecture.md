@@ -325,7 +325,7 @@ Migrations are inline in `src/db/schema.ts` — checked via `PRAGMA table_info` 
 | `mcp.json` | Operator | Manual; loaded by `loadExternalMcp`, merged into `mcpServers` per session |
 | `slaude.json` / `slaude.lock` | `bun run install-deps` | Declares `plugins`/`skills`/`knowledge` git sources; `--frozen` for Docker/CI |
 | `skills/*/SKILL.md` | Git repos + runtime `write_skill` | Hot-reloaded via `discoverSkills` each turn; synced back via `sync_manifest` |
-| `knowledge/*/wiki/*` | Git repos + `brain` indexing | Indexed into brain at boot + nightly maintenance (03:00) |
+| `knowledge/*/wiki/*` | Git repos + `brain` indexing | Refreshed (fetch, import if changed) by nightly maintenance (03:00) and `/kb refresh`; cloned at boot only when missing |
 | `workspaces/*` | Session creation | Per-thread cwd; files attached in Slack land here |
 
 Health probes hit `GET /healthz` (liveness) and `GET /readyz` (sqlite `SELECT 1` ping) on `SLAUDE_HEALTH_PORT` (default `8080`) — wired as K8s `livenessProbe`/`readinessProbe` in `deploy/k8s/slaude.yaml`.

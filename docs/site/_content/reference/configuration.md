@@ -567,7 +567,7 @@ The brain is the gbrain engine behind the memory tools (`memory_*`, with `kb_*` 
 | `SLAUDE_BRAIN_ENGINE` | Gateway topology | `pglite` | `pglite` (embedded, single writer, in `SLAUDE_BRAIN_HOME`) or `postgres`. A gateway refuses to boot on `pglite`: it is single-writer and clears locks it finds at boot, so replicas on the shared volume would corrupt it. |
 | `SLAUDE_BRAIN_DATABASE_URL` | With `postgres` | none | **Gateway only.** The brain's own database (the `vector`, `pg_trgm` and `pgcrypto` extensions; see `deploy/postgres-init/10-brain-database.sql`). Kept separate from slaude's schema. |
 | `SLAUDE_BRAIN_HOME` | No | `$SLAUDE_HOME/brain` | The brain's home: gbrain's `config.json` and, on `pglite`, its database. |
-| `SLAUDE_BRAIN_CYCLE` | No | `03:00` | Local time (`HH:MM`) of the nightly maintenance cycle, or `off`. |
+| `SLAUDE_BRAIN_CYCLE` | No | `03:00` | Local time (`HH:MM`) of the nightly maintenance cycle, or `off`. The cycle refreshes each KB first: it fetches the KB, then imports it only if its commit changed. |
 | `SLAUDE_BRAIN_TAKEOVER` | No | on | `0` stops a booting process from clearing a brain lock it finds (a stale lock is cleared by default, since one process owns one brain). |
 | `SLAUDE_BRAIN_MODE` | No | `local` | `remote` sends brain calls to a separate `slaude brain-server` over OAuth-protected MCP instead of the in-process engine. |
 | `SLAUDE_BRAIN_URL` | With `remote` | none | URL of the remote brain MCP server. |
@@ -931,7 +931,7 @@ GRAFANA_API_KEY=
 | `~/.slaude/slaude.json` | Dependency manifest — plugins, skills, knowledge bases. See [Manifests](#manifests). |
 | `~/.slaude/slaude.lock` | Pinned shas for every manifest entry. See [Manifests](#manifests). |
 | `~/.slaude/skills/` | Installed skills — one dir per slug containing `SKILL.md`. Hot-reloaded each turn; mounted as a local plugin (`paths.home` with `skipMcpDiscovery: true`). |
-| `~/.slaude/knowledge/` | Installed KB wikis — one dir per label. Indexed into the brain at boot and nightly maintenance. |
+| `~/.slaude/knowledge/` | Installed KB wikis — one dir per label. Fetched and indexed into the brain by the nightly cycle and `/kb refresh`; a KB missing at boot is cloned and indexed then. |
 | `~/.slaude/cache/` | Policy embeddings, and the cache `personas migrate` keeps of its reading of an old SOUL.md. Safe to delete. |
 | `~/.slaude/workspaces/` | Per-session cwd — `workspaces/<team>-<channel>-<thread>[__persona]/`. Each thread gets its own git worktree-like dir. |
 | `~/.slaude/.claude/` | Claude Code config dir (`CLAUDE_CONFIG_DIR`). Holds `installed_plugins.json`, plugin cache, project transcripts (`projects/`). In `/1on1` mode the child is pointed at `$SLAUDE_HOME/oauth/<userId>` for OAuth isolation. |
@@ -1341,6 +1341,18 @@ Pinned shas produced by `bun run install-deps`. Every entry records the resolved
 | `bun run install-deps --update` | Re-resolve branch refs to latest shas | same |
 | `bun run install-deps --frozen` | Fail if any manifest entry is not in the lock (no network at image build) | `0` satisfied, error otherwise |
 | `bun run install-deps --check` | Exit `0` if lock satisfies manifest, `1` if drift (no writes) | `0`/`1` |
+| `bun run install-deps --skip-knowledge` | Install plugins and skills, but clone and update no knowledge base. The lock keeps its KB entries. Use it in an entrypoint so a boot does not wait on KB git. | same |
+
+**When knowledge bases are fetched.** Without `--skip-knowledge`, `install-deps` clones every declared KB, as before. The gateway no longer re-imports every KB at boot. Instead:
+
+- At boot, only a KB that is declared but missing on disk (first boot, a new entry) is cloned and imported, in the background.
+- Each night (see `SLAUDE_BRAIN_CYCLE`), the cycle asks git for the latest commit of each KB's ref. A KB whose commit changed is cloned and copied into place, then imported. An unchanged KB is left alone.
+- `/kb refresh [label]` does the same on demand. `/kb status` shows each KB's commit, last refresh time and outcome. Both are for the manager or backup manager, reply privately, and exist only where the brain is local.
+- A failed fetch or import never removes the copy already on disk.
+- One refresh runs at a time. A second caller is told one is already running.
+- Each KB gets one log line: `[kb] kb=<label> from=<sha7|none> to=<sha7> outcome=<imported|unchanged|cloned|failed>`, with `error=` on a failure (credentials in URLs are masked). Metric: `slaude_kb_refresh_total{kb,outcome}`.
+- The last refresh per KB is kept in `$SLAUDE_HOME/kb-refresh.json`, so `/kb status` survives a restart. A KB with no entry there is imported once on the next refresh.
+- A KB in `knowledge/` that `slaude.json` does not declare with a git source has nothing to fetch. The nightly cycle still imports it.
 
 **Install layout inside `SLAUDE_HOME`:**
 

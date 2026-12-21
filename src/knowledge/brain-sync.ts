@@ -39,30 +39,39 @@ export function ensureGitRepo(repo: string): void {
 }
 
 /**
- * Import each installed KB's wiki/ into its kb-<label> brain source.
- * gbrain's sync source-routing falls back to "sole non-default source" when
- * ambiguous, so the target is pinned via GBRAIN_SOURCE for the duration of
- * each call (sequential — never parallelize this loop).
+ * Import one KB's wiki/ into its kb-<label> brain source. The target is pinned
+ * through GBRAIN_SOURCE for the duration of the call, so callers must run these
+ * one at a time (never in parallel).
+ */
+export async function syncKbWiki(kb: { label: string; path: string }): Promise<void> {
+  const wikiDir = join(kb.path, "wiki");
+  const repo = existsSync(wikiDir) ? wikiDir : kb.path;
+  const sourceId = kbSourceId(kb.label);
+  const prev = process.env.GBRAIN_SOURCE;
+  process.env.GBRAIN_SOURCE = sourceId;
+  try {
+    ensureGitRepo(repo);
+    await brainAdminCall("sync_brain", { repo, no_pull: true, no_embed: !embeddingActive() }, sourceId);
+  } finally {
+    if (prev === undefined) delete process.env.GBRAIN_SOURCE;
+    else process.env.GBRAIN_SOURCE = prev;
+  }
+}
+
+/**
+ * Import each installed KB's wiki/ into its kb-<label> brain source, with no
+ * fetch. Sequential: the import pins GBRAIN_SOURCE per call.
  */
 export async function syncKbWikis(): Promise<KbSyncResult[]> {
   const out: KbSyncResult[] = [];
   for (const kb of loadKbs()) {
     // A close is waiting on this run: stop between KBs, not mid-import.
     if (brainClosing()) break;
-    const wikiDir = join(kb.path, "wiki");
-    const repo = existsSync(wikiDir) ? wikiDir : kb.path;
-    const sourceId = kbSourceId(kb.label);
-    const prev = process.env.GBRAIN_SOURCE;
-    process.env.GBRAIN_SOURCE = sourceId;
     try {
-      ensureGitRepo(repo);
-      await brainAdminCall("sync_brain", { repo, no_pull: true, no_embed: !embeddingActive() }, sourceId);
+      await syncKbWiki(kb);
       out.push({ label: kb.label, ok: true });
     } catch (e) {
       out.push({ label: kb.label, ok: false, error: e instanceof Error ? e.message : String(e) });
-    } finally {
-      if (prev === undefined) delete process.env.GBRAIN_SOURCE;
-      else process.env.GBRAIN_SOURCE = prev;
     }
   }
   return out;

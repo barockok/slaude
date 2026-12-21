@@ -6,6 +6,7 @@ import { paths } from "../src/config/home";
 import { clearKbCache } from "../src/knowledge/loader";
 import { closeBrain, ensureSources, brainCall } from "../src/knowledge/brain";
 import { runNightlyMaintenance, msUntilNext } from "../src/knowledge/brain-cycle";
+import { refreshKbs } from "../src/knowledge/kb-refresh";
 import { kbSourceId } from "../src/knowledge/scope";
 import { freshBrainHome } from "./helpers/brain-template";
 
@@ -46,7 +47,7 @@ describe("runNightlyMaintenance (integration)", () => {
   test("syncs wikis, extracts graph edges, reports", async () => {
     await ensureSources();
     const report = await runNightlyMaintenance();
-    expect(report.kbSync.find((r) => r.label === "cyclewiki")?.ok).toBe(true);
+    expect(report.kbSync.find((r) => r.label === "cyclewiki")?.outcome).toBe("imported");
     expect(report.extract.find((r) => r.sourceId === kbSourceId("cyclewiki"))?.ok).toBe(true);
     expect(report.orphans.ok).toBe(true);
     expect(report.purge.ok).toBe(true);
@@ -59,5 +60,20 @@ describe("runNightlyMaintenance (integration)", () => {
       clientId: "agent", sourceId: kbSourceId("cyclewiki"), allowedSources: [kbSourceId("cyclewiki")],
     })) as unknown[];
     expect(hits.length).toBeGreaterThan(0);
+  }, 120_000);
+
+  test("while a KB refresh already runs, the cycle skips the KB phase and still does the rest", async () => {
+    await ensureSources();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const held = refreshKbs({ labels: ["held"], listOnDisk: () => [{ label: "held", path: kbDir }], importKb: async () => void (await gate), log: () => {} });
+    try {
+      const report = await runNightlyMaintenance();
+      expect(report.kbSync).toEqual([]);
+      expect(report.orphans.ok).toBe(true);
+    } finally {
+      release();
+      await held;
+    }
   }, 120_000);
 });

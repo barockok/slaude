@@ -272,6 +272,7 @@ const exercisers: Record<string, () => Promise<void>> = {
     for (const who of [MGR, BAK, "U0NOBODY"]) {
       await say(who, "/heartbeat status");
       await say(who, "/heartbeat now");
+      await say(who, "/kb status");
     }
     // /1on1 and the lock gate, /mcp, /cron, /model, /soul, /bash, /env.
     const thread = nextTs();
