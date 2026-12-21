@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { parseSlashCommand } from "../../../src/gateway/slack/commands";
 import { createGateway, panelDispatchMeta, type GatewayOptions } from "../../../src/gateway/core/gateway";
 import { AgentManager, WakeBusyError } from "../../../src/agent/manager";
 import { MUST_REPLY_INSTRUCTION } from "../../../src/agent/must-reply";
@@ -244,6 +245,44 @@ describe("channel session routing", () => {
       const g = makeGw({ wakeNow: w.fn });
       await g.emit("message", rootArgs(g, `<@${BOT}> /heartbeat now`, { channel: "C4", user: "U0SOMEONE" }));
       expect(w.calls).toEqual([]);
+      expect(priv(g)).toContain("only this agent's manager");
+      expect(g.ephemerals[0].user).toBe("U0SOMEONE");
+      expect(g.posts).toHaveLength(0);
+    });
+  });
+
+  describe("/kb", () => {
+    beforeEach(() => writeSoulFixture({ ...WORLD, trusted: ["C1", "C2", "C4"] }));
+    const priv = (g: Gw) => g.ephemerals.map((p: any) => String(p.text)).join(" ");
+
+    it("parses status, refresh and refresh <label>", () => {
+      expect(parseSlashCommand("/kb")).toEqual({ kind: "kb", action: "status" });
+      expect(parseSlashCommand("/kb status")).toEqual({ kind: "kb", action: "status" });
+      expect(parseSlashCommand("/kb refresh")).toEqual({ kind: "kb", action: "refresh" });
+      expect(parseSlashCommand("/kb refresh Docs")).toEqual({ kind: "kb", action: "refresh", label: "Docs" });
+      expect(parseSlashCommand("/kb refresh a b")).toBeNull();
+      expect(parseSlashCommand("/kb nonsense")).toBeNull();
+    });
+
+    it("the manager gets status privately", async () => {
+      const g = makeGw();
+      await g.emit("message", rootArgs(g, `<@${BOT}> /kb status`, { channel: "C4" }));
+      expect(priv(g)).toMatch(/Knowledge bases|No knowledge bases/);
+      expect(g.ephemerals[0].user).toBe(SENDER);
+      expect(g.posts).toHaveLength(0);
+      expect(g.sends).toHaveLength(0);
+    });
+
+    it("an unknown label says so and refreshes nothing", async () => {
+      const g = makeGw();
+      await g.emit("message", rootArgs(g, `<@${BOT}> /kb refresh nope-kb`, { channel: "C4" }));
+      expect(priv(g)).toContain("No knowledge base named `nope-kb`");
+      expect(g.posts).toHaveLength(0);
+    });
+
+    it.each(["/kb status", "/kb refresh"])("anyone but the manager is refused: %s", async (cmd) => {
+      const g = makeGw();
+      await g.emit("message", rootArgs(g, `<@${BOT}> ${cmd}`, { channel: "C4", user: "U0SOMEONE" }));
       expect(priv(g)).toContain("only this agent's manager");
       expect(g.ephemerals[0].user).toBe("U0SOMEONE");
       expect(g.posts).toHaveLength(0);

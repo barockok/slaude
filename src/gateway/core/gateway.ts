@@ -132,7 +132,8 @@ import type { DispatchMeta } from "./dispatch";
 import { brainCall, brainCallIfOpen, brainEnabled, brainReady, ensureSources } from "../../knowledge/brain";
 import { buildTurnMemoryContext } from "../../memory/turn-context";
 import { brainMode } from "../../knowledge/brain-config";
-import { syncKbWikis } from "../../knowledge/brain-sync";
+import { KB_NOT_LOCAL, kbStatusText, startKbRefresh } from "../../knowledge/kb-command";
+import { refreshKbs } from "../../knowledge/kb-refresh";
 import { scheduleNightlyMaintenance } from "../../knowledge/brain-cycle";
 import { trackBrainWork, whileClosing } from "../../knowledge/brain-work";
 import { agentSourceId, channelTrustFor, resolveBrainScope, underLock, type ChannelTrust } from "../../knowledge/scope";
@@ -1718,12 +1719,11 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
   if (brainEnabled() && brainMode() === "local") {
     brainBootstrap = trackBrainWork(
       ensureSources()
-        .then(() => syncKbWikis())
-        .then((rs) => {
-          for (const r of rs) {
-            if (r.ok) console.log(`[brain] kb wiki indexed: ${r.label}`);
-            else console.error(`[brain] kb sync failed for ${r.label}: ${r.error}`);
-          }
+        // Only a KB declared but missing on disk (first boot, a new entry) is cloned and
+        // imported here. One already on disk waits for the nightly cycle or `/kb refresh`.
+        .then(() => refreshKbs({ onlyMissing: true }))
+        .then((r) => {
+          if (r.status === "already-running") console.log("[kb] boot refresh skipped: a refresh is already running");
         })
         .catch((e) => console.error("[brain] source bootstrap failed:", e)),
     );
@@ -3543,6 +3543,28 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         const now = new Date();
         const result = await (opts.__wakeNow ?? wakeNow)({ personaId: persona, personaIds: [persona], agentId: await backgroundAgentId(persona), slot: `now-${now.getTime()}`, now, timeZone: budgetConfigFor(persona).timeZone }, channelId, { call: brainCall, slack: backgroundSlack });
         await (result === "woke" ? reply : replyPrivately)(result === "woke" ? "On it." : result === "busy" ? "This channel is busy right now, with another wake or someone's turn. Try again when it finishes." : `Did not start: ${result}.`);
+        return;
+      }
+      if (slash.kind === "kb") {
+        const persona = dispatch?.personaId ?? "default";
+        if (!(await managerAt("gateway.kb.role", persona, userId, teamId))) {
+          await replyPrivately(":no_entry: only this agent's manager can do this");
+          return;
+        }
+        if (!brainEnabled() || brainMode() !== "local") {
+          await replyPrivately(KB_NOT_LOCAL);
+          return;
+        }
+        if (slash.action === "status") {
+          await replyPrivately(kbStatusText());
+          return;
+        }
+        const started = startKbRefresh(slash.label);
+        await replyPrivately(started.first);
+        if (started.started) {
+          // Tracked, so a close waits for it; the answer goes to the same person privately.
+          void trackBrainWork(started.done.then((txt) => replyPrivately(txt)).catch((e) => console.error("[kb] refresh reply failed:", e instanceof Error ? e.message : e)));
+        }
         return;
       }
       if (slash.kind === "mode-help") {

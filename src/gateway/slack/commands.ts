@@ -37,6 +37,7 @@ export type SlashHit =
   | { kind: "cron-list" }
   | { kind: "heartbeat-status" }
   | { kind: "heartbeat-now" }
+  | { kind: "kb"; action: "status" | "refresh"; label?: string }
   | { kind: "cron-remove"; id: string }
   | { kind: "cron-pause"; id: string }
   | { kind: "cron-resume"; id: string }
@@ -83,6 +84,8 @@ export const AGENT_COMMANDS: SlashSpec[] = [
   { usage: "/cron-list", summary: "list scheduled crons" },
   { usage: "/heartbeat status", summary: "what the agent is doing on its own, and what it costs (manager only)" },
   { usage: "/heartbeat now", summary: "run this channel's wake now, at the root of a proactive channel (manager only)" },
+  { usage: "/kb status", summary: "each knowledge base: commit, last refresh and outcome (manager only)" },
+  { usage: "/kb refresh [label]", summary: "fetch the latest commit of every knowledge base, or one, and re-import what changed (manager only)" },
   { usage: `/cron-edit <id> "<expr>" "<prompt>" [channel] [passive]`, summary: "update a scheduled cron's expression, prompt, target, and passive mode" },
   { usage: "/cron-pause <id>", summary: "pause a scheduled cron without deleting it" },
   { usage: "/cron-resume <id>", summary: "resume a paused cron and recompute its next run" },
@@ -193,6 +196,11 @@ export function parseSlashCommand(text: string): SlashHit | null {
   }
   if (cmd === "heartbeat" && arg === "now") {
     return { kind: "heartbeat-now" };
+  }
+  if (cmd === "kb") {
+    if (arg === "" || arg === "status") return { kind: "kb", action: "status" };
+    if (rest[0]?.toLowerCase() === "refresh" && rest.length <= 2) return { kind: "kb", action: "refresh", ...(rest[1] ? { label: rest[1] } : {}) };
+    return null;
   }
   if (cmd === "cron-list") {
     return { kind: "cron-list" };
