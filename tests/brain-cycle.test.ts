@@ -46,7 +46,7 @@ describe("runNightlyMaintenance (integration)", () => {
   test("syncs wikis, extracts graph edges, reports", async () => {
     await ensureSources();
     const report = await runNightlyMaintenance();
-    expect(report.kbSync.find((r) => r.label === "cyclewiki")?.ok).toBe(true);
+    expect(report.kbSync.find((r) => r.label === "cyclewiki")?.outcome).toBe("imported");
     expect(report.extract.find((r) => r.sourceId === kbSourceId("cyclewiki"))?.ok).toBe(true);
     expect(report.orphans.ok).toBe(true);
     expect(report.purge.ok).toBe(true);

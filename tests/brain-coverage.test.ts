@@ -107,7 +107,7 @@ describe("failure paths after the engine goes away", () => {
 
   test("runNightlyMaintenance reports per-phase failures", async () => {
     const report = await runNightlyMaintenance();
-    expect(report.kbSync.find((r) => r.label === "covwiki")?.ok).toBe(false);
+    expect(report.kbSync.find((r) => r.label === "covwiki")?.outcome).toBe("failed");
     const ex = report.extract.find((r) => r.sourceId === kbSourceId("covwiki"));
     expect(ex?.ok).toBe(false);
     expect(ex?.error).toBeTruthy();
