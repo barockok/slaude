@@ -183,11 +183,14 @@ function metaText(v: unknown): string | undefined {
  * own `tags` mark it superseded too. The one reader of page records: every
  * memory reader (memory_about, the per-turn memory context) goes through it.
  */
-export function readPageRecord(raw: unknown): { meta: Record<string, string>; body: string; superseded: boolean } | null {
+export function readPageRecord(raw: unknown): { meta: Record<string, string>; body: string; superseded: boolean; updatedAt?: number } | null {
   if (raw === null || typeof raw !== "object") return null;
-  const r = raw as { content?: unknown; compiled_truth?: unknown; frontmatter?: unknown; tags?: unknown; type?: unknown };
+  const r = raw as { content?: unknown; compiled_truth?: unknown; frontmatter?: unknown; tags?: unknown; type?: unknown; updated_at?: unknown };
+  // The store's last write of the page: a Date in process, a string over the wire.
+  const at = r.updated_at instanceof Date || typeof r.updated_at === "string" ? new Date(r.updated_at).getTime() : NaN;
+  const written = Number.isNaN(at) ? {} : { updatedAt: at };
   const superseded = Array.isArray(r.tags) && r.tags.includes(SUPERSEDED_TAG);
-  if (typeof r.content === "string") return { ...parseFrontmatter(r.content), superseded };
+  if (typeof r.content === "string") return { ...parseFrontmatter(r.content), superseded, ...written };
   if (typeof r.compiled_truth !== "string") return null;
   const meta: Record<string, string> = {};
   if (r.frontmatter && typeof r.frontmatter === "object") {
@@ -201,7 +204,7 @@ export function readPageRecord(raw: unknown): { meta: Record<string, string>; bo
   // `as_of` as an ISO timestamp string.
   if (meta.type === undefined && typeof r.type === "string" && r.type) meta.type = r.type;
   if (meta.as_of !== undefined && /^\d{4}-\d{2}-\d{2}T00:00:00(?:\.0+)?Z$/.test(meta.as_of)) meta.as_of = meta.as_of.slice(0, 10);
-  return { meta, body: r.compiled_truth, superseded };
+  return { meta, body: r.compiled_truth, superseded, ...written };
 }
 
 /**

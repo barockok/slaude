@@ -29,7 +29,7 @@
  */
 import type { BrainScope } from "../knowledge/scope";
 import { AGENT_SOURCE, SHARED_SOURCE } from "../knowledge/scope";
-import { parseThread } from "../proactive/due";
+import { foreignToPlace, namesUser, openCommitmentPages, scanCommitments, type CommitmentScan, type PageReader } from "../knowledge/commitment-pages";
 import { readPageRecord } from "../knowledge/memory-pages";
 import { ENVELOPE_TAG_ALTERNATION } from "./envelope-tags";
 import { getPageOrNull, supersededSlugs, type BrainOpCall } from "../knowledge/memory-trail";
@@ -40,8 +40,6 @@ export const TURN_CONTEXT_TIMEOUT_MS = 1500;
 
 /** At most this many open commitments, newest first. */
 const MAX_COMMITMENTS = 10;
-/** Max commitment pages listed per source. */
-const COMMITMENT_LIST_LIMIT = 500;
 /** One commitment's line, at most. */
 const COMMITMENT_LINE_LIMIT = 500;
 /** At most this many get_page calls in flight per block. */
@@ -84,7 +82,7 @@ class DeadlinePassed extends Error {}
  * start once the deadline has passed; `get_page` calls also wait for one of
  * GET_PAGE_CONCURRENCY slots; each source's superseded set is read once.
  */
-class Reads {
+class Reads implements PageReader {
   #expired = false;
   #active = 0;
   #waiting: Array<() => void> = [];
@@ -140,36 +138,15 @@ interface Commitment {
   line: string;
 }
 
-/** The speaker as a promiser/beneficiary value: the bare id, `@id` or a `<@id>` mention. */
-function names(value: string | undefined, speaker: string): boolean {
-  if (value === undefined) return false;
-  const v = value.trim();
-  return v === speaker || v === `@${speaker}` || v.includes(`<@${speaker}>`);
-}
-
-async function commitmentsIn(r: Reads, scope: BrainScope, source: string, d: TurnMemoryDeps, today: string): Promise<Commitment[]> {
-  const [rows, tagged] = await Promise.all([
-    r.call("list_pages", { type: "commitment", limit: COMMITMENT_LIST_LIMIT }, only(scope, source)),
-    r.superseded(source),
-  ]);
-  if (!Array.isArray(rows)) return [];
-  const slugs = rows
-    .map((row) => (row as { slug?: unknown } | null)?.slug)
-    .filter((s): s is string => typeof s === "string" && !tagged.has(s));
-  const pages = await Promise.all(slugs.map(async (slug) => ({ slug, pg: await r.page(slug, source) })));
+function commitmentLines(scans: CommitmentScan[], d: TurnMemoryDeps, today: string): Commitment[] {
   const out: Commitment[] = [];
-  for (const { slug, pg } of pages) {
-    if (!pg || pg.superseded) continue;
-    const m = pg.meta;
-    if (m.type !== "commitment" || m.status !== "open") continue;
-    if (!names(m.promiser, d.speaker) && !names(m.beneficiary, d.speaker) && m.thread?.trim() !== d.threadKey) continue;
+  for (const p of openCommitmentPages(scans)) {
+    const { slug, meta: m } = p;
+    if (!namesUser(m.promiser, d.speaker) && !namesUser(m.beneficiary, d.speaker) && m.thread?.trim() !== d.threadKey) continue;
     // The legacy persona-wide scan stays while pages move into places, minus any commitment of another boundary.
-    if (d.placesOn === true && (source === d.agentSource || source === AGENT_SOURCE)) {
-      const thread = parseThread(m.thread);
-      if (thread && thread.channelId !== d.channelId) continue;
-    }
+    if (foreignToPlace(p, d)) continue;
     const asOf = m.as_of ?? "";
-    const what = pg.body.replace(/\s+/g, " ").trim() || slug;
+    const what = p.body.replace(/\s+/g, " ").trim() || slug;
     const facts = [
       m.promiser ? `promiser ${m.promiser}` : null,
       m.beneficiary ? `for ${m.beneficiary}` : null,
@@ -215,8 +192,8 @@ const readSections = (r: Reads, d: TurnMemoryDeps) => {
     profile: (): Promise<string | null> => (scope.profileSource && readable.has(scope.profileSource) ? currentBody(r, scope.profileSource, "profile") : Promise.resolve(null)),
     lessons: (): Promise<string | null> => (readable.has(d.agentSource) ? currentBody(r, d.agentSource, "self/lessons") : Promise.resolve(null)),
     commitments: (): Promise<Commitment[]> =>
-      Promise.all([...readable].filter((s) => !s.startsWith("kb-")).map((s) => commitmentsIn(r, scope, s, d, today))).then((all) =>
-        all.flat().sort((a, b) => (a.asOf === b.asOf ? a.slug.localeCompare(b.slug) : a.asOf < b.asOf ? 1 : -1)).slice(0, MAX_COMMITMENTS),
+      scanCommitments(r, scope).then((scans) =>
+        commitmentLines(scans, d, today).sort((a, b) => (a.asOf === b.asOf ? a.slug.localeCompare(b.slug) : a.asOf < b.asOf ? 1 : -1)).slice(0, MAX_COMMITMENTS),
       ),
     channel: (): Promise<string | null> => (readable.has(SHARED_SOURCE) ? currentBody(r, SHARED_SOURCE, `shared/channels/${d.channelId.toLowerCase()}`) : Promise.resolve(null)),
   };

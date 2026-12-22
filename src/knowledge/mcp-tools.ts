@@ -15,6 +15,8 @@ import { gatedBrainCall, soleSlackSender, type ApprovalReq, type ApprovalRes, ty
 import { AGENT_SOURCE, PUBLIC_SOURCE, SHARED_SOURCE, agentSourceId, kbSourceId, noPerson, speakerProfileSource, storeKind, underLock, userSourceId, type BrainScope } from "./scope";
 import { carriedFields, composePage, readPageRecord, withFrontmatter, type TypedPageInput } from "./memory-pages";
 import { SUPERSEDED_TAG, getPageOrNull, supersededSlugs } from "./memory-trail";
+import { commitmentHandlers } from "./commitment-tools";
+import { isCommitmentElsewhere } from "./commitment-pages";
 import { agentIdReady } from "./agent-identity";
 import { conversationSlug, conversationSummarySlug, orderTimeline, readTimeline, type TimelineRow } from "../memory/brain-provider";
 import { isMemoryToolAlias, kbContract, KB_MEMOIZE_MAX_PAGES } from "../tools/contracts/kb";
@@ -101,6 +103,10 @@ export interface BrainToolDeps {
   /** Told the pages a kb_memoize call wrote, after the write succeeded (the
    *  commitment index). Awaited, but a failure is logged, never returned. */
   onWritten?: (pages: Array<{ slug: string; content: string; source: string }>, scope: BrainScope) => Promise<void> | void;
+  /** Manager or approver of `channelId` (who may close any commitment). Absent: the gate's `isManager`. */
+  privileged?: (userId: string, channelId: string) => Promise<boolean>;
+  /** The persona and session a commitment_close is audited under. */
+  auditCtx?: () => { persona?: string | null; sessionId?: string | null };
   /** Who may approve a promotion to the persona-wide tier: the manager and backup only (owner decision 4).
    *  Absent: the same list as `managers`. */
   promoteApprovers?: () => string[] | Promise<string[]>;
@@ -189,6 +195,8 @@ const hitSlug = (h: unknown): string | undefined =>
 
 export const PROFILE_REFUSAL = "refused: a profile is written only on that person's own turn";
 export const SUPERSEDE_REFUSAL = "refused: supersedes must name a page in the same memory";
+export const commitmentElsewhereRefusal = (slug: string): string =>
+  `${SUPERSEDE_REFUSAL}. ${slug} is a commitment kept in another memory: close it with commitment_close (slug ${slug}, status done or dropped)`;
 export const SELF_SUPERSEDE_REFUSAL = "refused: a page cannot supersede itself";
 export const SAME_CALL_SUPERSEDE_REFUSAL = "refused: a page cannot supersede a page written in the same call";
 export const DEMOTE_REFUSAL = "refused: a promoted copy is removed only by a person, outside a /1on1, while memory places are on";
@@ -649,7 +657,11 @@ export const brainHandlers = {
       const checked = new Set<string>();
       for (const slug of retired) {
         if (checked.has(slug)) continue;
-        if (!(await getPageOrNull(call, slug, inWriteSource))) return err(SUPERSEDE_REFUSAL);
+        if (!(await getPageOrNull(call, slug, inWriteSource))) {
+          // A commitment of another memory is closed there, by its own tool.
+          const elsewhere = await isCommitmentElsewhere(call, await d.scope(), slug, scope.sourceId);
+          return err(elsewhere ? commitmentElsewhereRefusal(slug) : SUPERSEDE_REFUSAL);
+        }
         checked.add(slug);
       }
       // One approval gates the whole batch; the gated thunk writes every page,
@@ -834,6 +846,10 @@ export function createKbMcp(deps?: BrainToolDeps, opts: { kbs?: () => KbEntry[] 
           (a: KbMemoizeArgs) => brainHandlers.kb_memoize(a, deps))),
         tool(c.memory_about.name, c.memory_about.description, c.memory_about.schema,
           (a: { userId: string }) => brainHandlers.memory_about(a, deps)),
+        tool(c.commitment_close.name, c.commitment_close.description, c.commitment_close.schema,
+          (a: { slug: string; status: "done" | "dropped"; reason: string }) => commitmentHandlers.commitment_close(a, deps)),
+        tool(c.commitment_list.name, c.commitment_list.description, c.commitment_list.schema,
+          () => commitmentHandlers.commitment_list({}, deps)),
         ...[c.memory_thread_history, c.kb_thread_history].filter(mounted).map((t) => tool(t.name, t.description, t.schema,
           (a: { limit?: number; before?: string }) => brainHandlers.kb_thread_history(a, deps))),
         ...[c.memory_delete, c.kb_delete_page].filter(mounted).map((t) => tool(t.name, t.description, t.schema,

@@ -1908,6 +1908,8 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
           // manager grant does not count: the same lookup over the soul's own grants.
           promoteApprovers: () => brainManagersOf(ctx, true),
           requestApproval: (r) => surface.requestApproval(r),
+          privileged: (userId, channelId) => isManagerOrApprover(ctx.personaId, userId, channelId, ctx.teamId),
+          auditCtx: () => ({ persona: ctx.personaId ?? "default", sessionId: sessionId ?? null }),
           // A commitment written here is indexed for the promise scheduler (phase E).
           onWritten: async (pages, scope) =>
             indexWritten(pages, {

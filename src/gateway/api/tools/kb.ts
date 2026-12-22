@@ -7,6 +7,7 @@
  * mapped to its memory_* name first: same schema, same handler.
  */
 import { kbHandlers, brainHandlers } from "../../../knowledge/mcp-tools";
+import { commitmentHandlers } from "../../../knowledge/commitment-tools";
 import { personaKbs } from "../../../knowledge/persona-kb";
 import { canonicalMemoryTool, kbContract } from "../../../tools/contracts/kb";
 import { parseToolArgs } from "../../../tools/contracts/types";
@@ -51,6 +52,11 @@ export async function executeKbTool(
       return brainHandlers.memory_about(parseToolArgs(c.memory_about, body), brainDeps);
     case c.memory_thread_history.name:
       return brainHandlers.kb_thread_history(parseToolArgs(c.memory_thread_history, body), brainDeps);
+    case c.commitment_close.name:
+      return commitmentHandlers.commitment_close(parseToolArgs(c.commitment_close, body), brainDeps);
+    case c.commitment_list.name:
+      parseToolArgs(c.commitment_list, body);
+      return commitmentHandlers.commitment_list({}, brainDeps);
     case c.memory_delete.name:
       return brainHandlers.kb_delete_page(parseToolArgs(c.memory_delete, body), brainDeps);
     default:

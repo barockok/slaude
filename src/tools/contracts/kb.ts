@@ -163,6 +163,24 @@ const memoryThreadHistory = {
   },
 } as const;
 
+const commitmentClose = {
+  name: "commitment_close",
+  description:
+    "Close an open commitment as done or dropped. It is closed in the memory that holds it, without approval, so it stops showing everywhere. The only way to close one: never write a superseding page by hand. Allowed from the commitment's channel, for the person it was promised to, and for a manager or approver.",
+  schema: {
+    slug: z.string().describe("The commitment's slug, e.g. 'commitments/send-report' (or just 'send-report')."),
+    status: z.enum(["done", "dropped"]).describe('"done" = kept; "dropped" = abandoned.'),
+    reason: z.string().describe("One short line: what happened."),
+  },
+} as const;
+
+const commitmentList = {
+  name: "commitment_list",
+  description:
+    "List open commitments this turn may see, newest first, with slug, memory, thread, due, next check, beneficiary and a short summary. Use it to answer what you have promised, and to find the slug before commitment_close.",
+  schema: {},
+} as const;
+
 const memoryDelete = {
   name: "memory_delete",
   description: "Soft-delete a memory page (recoverable). Requires approval.",
@@ -206,6 +224,8 @@ export const kbContract = {
       schema: { userId: z.string().describe("Slack user id of the person asking; must be the current speaker.") },
     },
     memory_thread_history: memoryThreadHistory,
+    commitment_close: commitmentClose,
+    commitment_list: commitmentList,
     memory_delete: memoryDelete,
     memory_stores: memoryStores,
     memory_search_stores: memorySearchStores,

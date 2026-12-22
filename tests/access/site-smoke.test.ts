@@ -10,6 +10,7 @@
  * The test fails when a site is neither counted nor listed, and when a listed
  * site did count (so the list cannot rot).
  */
+import { commitmentHandlers } from "../../src/knowledge/commitment-tools";
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { __setGrantsReader } from "../../src/access/role";
@@ -182,6 +183,9 @@ const exercisers: Record<string, () => Promise<void>> = {
     const profileScope = (await resolveBrainScope({ ...gateOf({ turnSenders: [sender] }), kbSources: [] }));
     await brain.call("put_page", { slug: "people/u0one", content: "---\ntype: person-note\nas_of: 2026-10-20\nconfidence: told\nsubject: U0ONE\n---\nlikes diffs" }, { ...profileScope, sourceId: agentSourceId("U0AGENT"), allowedSources: [agentSourceId("U0AGENT")] });
     await brainHandlers.memory_about({ userId: "U0ONE" }, deps(gateOf({ turnSenders: [sender] })));
+    const bare = "---\ntype: commitment\nstatus: open\nbeneficiary: U0ONE\n---\nx";
+    await brain.call("put_page", { slug: "commitments/c", content: bare }, { ...profileScope, sourceId: agentSourceId("U0AGENT"), allowedSources: [agentSourceId("U0AGENT")] });
+    await commitmentHandlers.commitment_close({ slug: "c", status: "done", reason: "smoke" }, deps(gateOf({ turnSenders: [sender] })));
     (await memoryScopeFor(gateOf({ lockedUser: "U0ONE" })));
     (await memoryScopeFor(gateOf(), { runAsUser: "U0ONE" }));
     (await memoryScopeFor(gateOf({ userId: null, lockedUser: "U0TWO" }), { runAsUser: "U0ONE" }));

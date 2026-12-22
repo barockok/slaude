@@ -55,6 +55,7 @@ export const SITES = [
   { id: "brain_gate.manager_approver", group: 16, kind: "same", where: "kb-admin approval: the approver is one of the persona's managers" },
   { id: "kb_tools.lock_owner", group: 16, kind: "same", where: "kb_memoize: in a 1on1 the speaker is the lock owner" },
   { id: "kb_tools.memory_about", group: 16, kind: "same", where: "memory_about: the asked person is the turn's own sender" },
+  { id: "commitment_tools.beneficiary", group: 16, kind: "same", where: "commitment_close and commitment_list: the turn's sole sender is the commitment's beneficiary" },
   { id: "kb_scope.lock_owner", group: 16, kind: "same", where: "brain scope: the speaker owns the thread's 1on1 lock" },
   { id: "memory_scope.lock_owner", group: 16, kind: "same", where: "memory scope: the speaker owns the thread's 1on1 lock" },
   { id: "memory_scope.run_as_speaker", group: 16, kind: "same", where: "memory scope: the carried identity is the speaker" },

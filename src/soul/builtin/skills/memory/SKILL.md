@@ -41,13 +41,16 @@ Pass `subject` (the Slack user id) for any page about a person.
 - `profile` is the speaker's own profile, as below.
 
 ### Commitments
-Write one the moment you promise. Fields (`fields`): `promiser`,
-`beneficiary`, `thread` (`<channel>:<threadTs>`), `due` (a time or an event),
-`check` (what to look at when it falls due), `on_no_change`
-(`close-in-one-line` or `silent`), `status` (`open`, `done`, `dropped`). When it
-is kept or abandoned, write a new page under a new slug (for example
-`commitments/<slug>-done`) with `status` `done` or `dropped` and `supersedes`
-naming the open one. The new page can never reuse the old slug.
+Write one the moment you promise, with `memory_save`. Fields (`fields`):
+`promiser`, `beneficiary`, `thread` (`<channel>:<threadTs>`), `due` (a time or
+an event), `check` (what to look at when it falls due), `on_no_change`
+(`close-in-one-line` or `silent`), `status` (`open`).
+Asked what you have promised ("what are your commitments?"), answer from
+`commitment_list`, not from memory of the conversation.
+When one is kept or abandoned, call `commitment_close` with its `slug`,
+`status` (`done` or `dropped`) and a short `reason`. That is the only way to
+close one: never write a superseding page for it by hand. If it refuses, say
+so; do not claim it was closed.
 A commitment with a `thread` and a `due` is checked for you when it falls due,
 in that thread: do not also schedule a cron job or a reminder for it. Write
 `due` as an ISO time with its offset (`2026-11-02T09:00:00+07:00`) when there is
