@@ -163,7 +163,7 @@ export function auditSkill(
  *  commitment's own memory. `userId` is the asker; a turn nobody asked for
  *  records the agent. */
 export function auditCommitmentClosed(
-  a: ThreadCtx & { userId?: string; agentId?: string; source: string; slug: string; page: string; status: "done" | "dropped"; reason: string },
+  a: ThreadCtx & { userId?: string; agentId?: string; source: string; slug: string; page: string; status: "done" | "dropped"; reason?: string; reused?: boolean },
 ): void {
   emitAudit({
     persona: a.persona,
@@ -176,6 +176,6 @@ export function auditCommitmentClosed(
     channelId: a.channelId,
     threadTs: a.threadTs,
     summary: `commitment ${a.slug} closed as ${a.status}`,
-    details: { source: a.source, page: a.page, status: a.status, reason: a.reason },
+    details: { source: a.source, page: a.page, status: a.status, ...(a.reused ? { reused: true } : { reason: a.reason }) },
   });
 }

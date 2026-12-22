@@ -22,6 +22,8 @@ export interface CommitmentPage {
   slug: string;
   meta: Record<string, string>;
   body: string;
+  /** When the memory store last wrote the page, if its records say. */
+  updatedAt?: number;
 }
 
 export interface CommitmentScan {
@@ -60,7 +62,7 @@ export async function scanSource(r: PageReader, scope: BrainScope, source: strin
   const pages: CommitmentPage[] = [];
   for (const { slug, pg } of read) {
     if (!pg || pg.superseded || pg.meta.type !== "commitment") continue;
-    pages.push({ source, slug, meta: pg.meta, body: pg.body });
+    pages.push({ source, slug, meta: pg.meta, body: pg.body, ...(pg.updatedAt !== undefined ? { updatedAt: pg.updatedAt } : {}) });
   }
   return { source, slugs, pages };
 }

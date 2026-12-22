@@ -196,12 +196,36 @@ describe("commitment_close", () => {
     fail = false;
     const r = await close(d, "a", "done");
     // The page written first stands, with its status.
-    expect(JSON.parse(text(r))).toEqual({ closed: "commitments/a", source: PERSONA, status: "dropped", page: "commitments/a-dropped" });
+    expect(JSON.parse(text(r))).toEqual({ closed: "commitments/a", source: PERSONA, status: "dropped", page: "commitments/a-dropped", reused: true });
     expect(fb.contentOf(PERSONA, "commitments/a-dropped-2")).toBeUndefined();
     expect(fb.contentOf(PERSONA, "commitments/a-done")).toBeUndefined();
     expect(fb.tagsOf(PERSONA, "commitments/a")).toEqual([SUPERSEDED_TAG]);
     await flushAudits();
-    expect(await db.query("SELECT action FROM audit_events")).toHaveLength(1);
+    const events = await db.query<{ details: string | Record<string, unknown> }>("SELECT details FROM audit_events");
+    expect(events).toHaveLength(1);
+    const details = typeof events[0]!.details === "string" ? JSON.parse(events[0]!.details) : events[0]!.details;
+    // The earlier page's status, and not this call's reason.
+    expect(details).toEqual({ source: PERSONA, page: "commitments/a-dropped", status: "dropped", reused: true });
+  });
+
+  test("closed, made again and closed again the same day: the old closing page is not reused", async () => {
+    const fb = fakeBrain();
+    // A store whose page records carry a write time.
+    const times = new Map<string, string>();
+    let tick = 0;
+    const call: NonNullable<BrainToolDeps["call"]> = async (n, p, s) => {
+      if (n === "put_page") times.set(`${s.sourceId} ${String(p.slug)}`, new Date(Date.UTC(2026, 9, 26, 10, 0, ++tick)).toISOString());
+      const out = await fb.call(n, p, s);
+      return n === "get_page" && out ? { ...(out as object), updated_at: times.get(`${s.allowedSources[0]} ${String(p.slug)}`) } : out;
+    };
+    const d = deps(fb, {}, scopeOf(), { call });
+    const make = () => call("put_page", { slug: "commitments/a", content: `---\ntype: commitment\nas_of: 2026-10-26\nstatus: open\nbeneficiary: U0BOB\nthread: "${THREAD}"\n---\nSend it.` }, at(PERSONA));
+    await make();
+    expect(JSON.parse(text(await close(d, "a", "done", "first"))).page).toBe("commitments/a-done");
+    await make();
+    await call("remove_tag", { slug: "commitments/a", tag: SUPERSEDED_TAG }, at(PERSONA));
+    expect(JSON.parse(text(await close(d, "a", "done", "second")))).toEqual({ closed: "commitments/a", source: PERSONA, status: "done", page: "commitments/a-done-2" });
+    expect(parseFrontmatter(fb.contentOf(PERSONA, "commitments/a-done-2")!).body).toBe("second");
   });
 
   test("a closing page older than the promise is not reused", async () => {

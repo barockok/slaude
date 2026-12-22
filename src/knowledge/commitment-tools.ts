@@ -126,6 +126,16 @@ async function index(d: BrainToolDeps, pages: Array<{ slug: string; content: str
 const closersOf = (slug: string, scans: readonly CommitmentScan[]): CommitmentPage[] =>
   scans.flatMap((s) => s.pages).filter((p) => isClosed(p.meta.status) && p.meta.supersedes === slug);
 
+/**
+ * Whether `closer` was written after `open` was last written, so it closes
+ * this promise and not an earlier one at the same slug. `as_of` is only a date,
+ * used when the store gives no write times.
+ */
+const writtenAfter = (closer: CommitmentPage, open: CommitmentPage): boolean =>
+  closer.updatedAt !== undefined && open.updatedAt !== undefined
+    ? closer.updatedAt >= open.updatedAt
+    : !(closer.meta.as_of && open.meta.as_of && closer.meta.as_of < open.meta.as_of);
+
 /** A closing page as the index reads it. */
 const forIndex = (p: CommitmentPage) => ({
   slug: p.slug,
@@ -168,8 +178,10 @@ export const commitmentHandlers = {
       }
       const scope: BrainScope = { ...base, sourceId: source, allowedSources: [source], ...(hasPlacePrefix(source) ? { placeAgent: base.placeAgent ?? gate.agentId } : {}) };
       // A closing page already there is an earlier call that did not finish: only the tag and the index are left.
-      // One older than the commitment closed an earlier promise at this slug, not this one.
-      const written = closersOf(slug, scans).find((c) => c.source === source && !(c.meta.as_of && target.meta.as_of && c.meta.as_of < target.meta.as_of));
+      // One written before the commitment closed an earlier promise at this slug, not this one.
+      const written = closersOf(slug, scans)
+        .filter((c) => c.source === source && writtenAfter(c, target))
+        .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0];
       const status = written && isClosed(written.meta.status) ? written.meta.status : p.status;
       let page = written?.slug ?? `${slug}-${p.status}`;
       let content: string;
@@ -201,9 +213,10 @@ export const commitmentHandlers = {
         slug,
         page,
         status,
-        reason,
+        // A reused page holds an earlier call's reason, not this one's.
+        ...(written ? { reused: true } : { reason }),
       });
-      return ok({ closed: slug, source, status, page });
+      return ok({ closed: slug, source, status, page, ...(written ? { reused: true } : {}) });
     } catch (e) {
       return err(humanizeBrainError("commitment_close", e));
     }
