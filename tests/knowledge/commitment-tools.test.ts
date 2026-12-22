@@ -1,14 +1,14 @@
 /**
  * commitment_close and commitment_list: closing in the original's memory, the
- * access rule, the collision guard, the list's place filter, and the one
- * cross-memory supersede memory_save allows.
+ * access rule, the list's place filter, and that nothing else closes a
+ * commitment of another memory.
  */
 import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { db } from "../../src/db/schema";
 import * as Commitments from "../../src/db/commitments";
 import { flushAudits } from "../../src/audit/emit";
 import { commitmentHandlers, CLOSE_REASON_MAX, COMMITMENT_ACCESS_REFUSAL, COMMITMENT_LOCKED_REFUSAL } from "../../src/knowledge/commitment-tools";
-import { brainHandlers, createKbMcp, SUPERSEDE_REFUSAL, type BrainToolDeps } from "../../src/knowledge/mcp-tools";
+import { brainHandlers, commitmentElsewhereRefusal, createKbMcp, SUPERSEDE_REFUSAL, type BrainToolDeps } from "../../src/knowledge/mcp-tools";
 import { resetStandingGrants, type GateInput } from "../../src/knowledge/gated-dispatch";
 import { composePage, parseFrontmatter } from "../../src/knowledge/memory-pages";
 import { SUPERSEDED_TAG } from "../../src/knowledge/memory-trail";
@@ -65,8 +65,8 @@ function deps(fb: Brain, gate: Partial<GateInput> = {}, scope: BrainScope = scop
       throw new Error("no card expected");
     },
     call: fb.call,
-    onWritten: (pages, s) =>
-      indexWritten(pages, { agentId: AGENT, personaId: "default", teamId: "T0TEAM", runAs: null, allowedThreads: [g.threadKey!], writtenAt: NOW, readableSources: s.allowedSources }),
+    onWritten: (pages) =>
+      indexWritten(pages, { agentId: AGENT, personaId: "default", teamId: "T0TEAM", runAs: null, allowedThreads: [g.threadKey!], writtenAt: NOW }),
     ...over,
   };
 }
@@ -181,7 +181,8 @@ describe("commitment_close", () => {
     expect(fb.tagsOf(PERSONA, "commitments/a")).toEqual([]);
   });
 
-  test("a failed tag says to retry, and the retry finishes", async () => {
+  test("a failed tag says to retry, and the retry finishes with the page already written", async () => {
+    await db.run("DELETE FROM audit_events");
     const fb = fakeBrain();
     await putBare(fb, PERSONA, "commitments/a");
     let fail = true;
@@ -193,8 +194,21 @@ describe("commitment_close", () => {
     });
     expect(text(await close(d, "a"))).toContain("Retry");
     fail = false;
-    expect((await close(d, "a")).isError).toBeUndefined();
+    const r = await close(d, "a", "done");
+    // The page written first stands, with its status.
+    expect(JSON.parse(text(r))).toEqual({ closed: "commitments/a", source: PERSONA, status: "dropped", page: "commitments/a-dropped" });
+    expect(fb.contentOf(PERSONA, "commitments/a-dropped-2")).toBeUndefined();
+    expect(fb.contentOf(PERSONA, "commitments/a-done")).toBeUndefined();
     expect(fb.tagsOf(PERSONA, "commitments/a")).toEqual([SUPERSEDED_TAG]);
+    await flushAudits();
+    expect(await db.query("SELECT action FROM audit_events")).toHaveLength(1);
+  });
+
+  test("a closing page older than the promise is not reused", async () => {
+    const fb = fakeBrain();
+    await put(fb, PERSONA, "commitments/a", { thread: THREAD });
+    await fb.call("put_page", { slug: "commitments/a-done", content: "---\ntype: commitment\nas_of: 2026-01-01\nsupersedes: commitments/a\nstatus: done\nbeneficiary: U0BOB\n---\nold" }, at(PERSONA));
+    expect(JSON.parse(text(await close(deps(fb), "a", "done"))).page).toBe("commitments/a-done-2");
   });
 
   test("a brain failure is an error, not a claim", async () => {
@@ -205,29 +219,6 @@ describe("commitment_close", () => {
     });
     expect(text(await close(d, "a"))).toContain("brain commitment_close failed");
     expect((await commitmentHandlers.commitment_list({}, d)).isError).toBe(true);
-  });
-});
-
-describe("a place's own report and an unrelated one in persona memory", () => {
-  test("closing the place's leaves the persona's open, listed and indexed", async () => {
-    const fb = fakeBrain();
-    await putBare(fb, PERSONA, "commitments/report");
-    await put(fb, PLACE, "commitments/report", {});
-    await indexCommitment({ agentId: AGENT, source: PERSONA, slug: "commitments/report", content: "---\ntype: commitment\nstatus: open\nbeneficiary: U0BOB\nthread: C0AWAY:1.1\ndue: later\n---\nx", personaId: "default", teamId: "T0TEAM", runAs: null, allowedThreads: ["C0AWAY:1.1"], writtenAt: NOW });
-    const d = deps(fb, { userId: "U0BOB" });
-    expect(JSON.parse(text(await close(d, "report"))).source).toBe(PLACE);
-    expect((await list(d)).map((c) => c.source)).toEqual([PERSONA]);
-    expect((await Commitments.get({ agentId: AGENT, source: PERSONA, slug: "commitments/report" }))?.status).toBe("open");
-  });
-
-  test("the same when the place's is closed by memory_save, and re-indexing keeps it open", async () => {
-    const fb = fakeBrain();
-    await putBare(fb, PERSONA, "commitments/report");
-    await put(fb, PLACE, "commitments/report", {});
-    const d = deps(fb, { userId: "U0BOB" });
-    const r = await brainHandlers.kb_memoize({ pages: [{ slug: "commitments/report-done", content: "Sent.", summary: "done", type: "commitment", fields: { status: "done", beneficiary: "U0BOB" }, supersedes: "commitments/report" }] }, d);
-    expect(r.isError).toBeUndefined();
-    expect((await list(d)).map((c) => c.source)).toEqual([PERSONA]);
   });
 });
 
@@ -265,44 +256,35 @@ describe("commitment_list", () => {
   });
 });
 
-describe("memory_save superseding a commitment of another memory", () => {
-  const save = (d: BrainToolDeps, o: { status?: string; type?: string; supersedes?: string } = {}) =>
-    brainHandlers.kb_memoize(
-      {
-        pages: [
-          {
-            slug: "commitments/a-dropped",
-            content: "Dropped.",
-            summary: "drop",
-            type: o.type ?? "commitment",
-            ...(o.type ? {} : { fields: { status: o.status ?? "dropped", beneficiary: "U0BOB" } }),
-            supersedes: o.supersedes ?? "commitments/a",
-          },
-        ],
-      },
-      d,
-    );
+describe("memory_save and a commitment of another memory", () => {
+  const row = (slug: string, source: string) =>
+    indexCommitment({ agentId: AGENT, source, slug, content: `---\ntype: commitment\nstatus: open\nbeneficiary: U0BOB\nthread: ${THREAD}\ndue: later\n---\nx`, personaId: "default", teamId: "T0TEAM", runAs: null, allowedThreads: [THREAD], writtenAt: NOW });
+  const status = async (source: string) => (await Commitments.get({ agentId: AGENT, source, slug: "commitments/a" }))?.status;
 
-  test("a done or dropped page may, and the original is left untagged but retired", async () => {
+  test("a supersede is refused with the commitment_close pointer", async () => {
     const fb = fakeBrain();
     await putBare(fb, PERSONA, "commitments/a");
     const d = deps(fb, { userId: "U0BOB" });
-    expect((await save(d)).isError).toBeUndefined();
-    expect(fb.contentOf(PLACE, "commitments/a-dropped")).toBeDefined();
+    const save = (supersedes: string) =>
+      brainHandlers.kb_memoize({ pages: [{ slug: "commitments/a-dropped", content: "Dropped.", summary: "drop", type: "commitment", fields: { status: "dropped", beneficiary: "U0BOB" }, supersedes }] }, d);
+    expect(text(await save("commitments/a"))).toBe(commitmentElsewhereRefusal("commitments/a"));
+    expect(commitmentElsewhereRefusal("commitments/a")).toContain("commitment_close");
+    expect(text(await save("commitments/none"))).toBe(SUPERSEDE_REFUSAL);
+    expect(fb.contentOf(PLACE, "commitments/a-dropped")).toBeUndefined();
     expect(fb.tagsOf(PERSONA, "commitments/a")).toEqual([]);
-    expect(await list(d)).toEqual([]);
   });
 
-  test("anything else keeps the refusal", async () => {
+  test("an untyped page with commitment frontmatter retires nothing elsewhere and closes no other row", async () => {
     const fb = fakeBrain();
     await putBare(fb, PERSONA, "commitments/a");
-    const bob = deps(fb, { userId: "U0BOB" });
-    expect(text(await save(bob, { status: "open" }))).toBe(SUPERSEDE_REFUSAL);
-    expect(text(await save(bob, { type: "correction" }))).toBe(SUPERSEDE_REFUSAL);
-    expect(text(await save(bob, { supersedes: "commitments/none" }))).toBe(SUPERSEDE_REFUSAL);
-    // Not someone the close rule admits.
-    expect(text(await save(deps(fb)))).toBe(SUPERSEDE_REFUSAL);
-    expect(text(await save(deps(fb, { userId: "U0BOB", lockedUser: "U0BOB" }, scopeOf({ sourceId: userSourceId("U0BOB") }))))).toBe(SUPERSEDE_REFUSAL);
-    expect(fb.contentOf(PLACE, "commitments/a-dropped")).toBeUndefined();
+    await row("commitments/a", PERSONA);
+    const d = deps(fb, { userId: "U0BOB" });
+    const r = await brainHandlers.kb_memoize(
+      { pages: [{ slug: "commitments/a-done", content: `---\ntype: commitment\nstatus: done\nsupersedes: commitments/a\nthread: ${THREAD}\n---\nx`, summary: "x" }] },
+      d,
+    );
+    expect(r.isError).toBeUndefined();
+    expect((await list(d)).map((c) => c.source)).toEqual([PERSONA]);
+    expect(await status(PERSONA)).toBe("open");
   });
 });

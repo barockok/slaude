@@ -13,8 +13,7 @@
  * Every read is limited to ONE source of the given scope (as memory_about
  * does), so the block never reads wider than the turn's own KB scope, and a
  * page tagged superseded in its source is left out (the superseded set is
- * read once per source). A commitment that a done or dropped page of another
- * readable source supersedes is left out too (commitment-pages.ts). `kb-*` sources are operator wikis, never memory, so
+ * read once per source). `kb-*` sources are operator wikis, never memory, so
  * they are not scanned for commitments. Each section is cut to its limit and
  * the whole block to TURN_CONTEXT_LIMITS.total, dropping the oldest
  * commitments first.

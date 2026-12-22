@@ -72,7 +72,7 @@ export interface PassToolContext {
   /** Told each page a memoize call saved, right after its write (the run's change record). */
   onSaved?: (slug: string, source: string) => void;
   /** Told the pages a memoize call wrote, after the writes (the commitment index). A failure is logged, never returned. */
-  onWritten?: (pages: Array<{ slug: string; content: string; source: string; holdsSuperseded?: boolean }>) => Promise<void> | void;
+  onWritten?: (pages: Array<{ slug: string; content: string; source: string }>) => Promise<void> | void;
 }
 
 /** Most pages one read_pages or memoize call takes. */
@@ -322,8 +322,7 @@ export const passHandlers = {
       }
       if (ctx.onWritten) {
         try {
-          // A pass supersedes only a page of the memory it writes to (checked above).
-          await ctx.onWritten(composed.map((c) => ({ slug: c.slug, content: c.content, source: c.source, ...(c.supersedes !== undefined ? { holdsSuperseded: true } : {}) })));
+          await ctx.onWritten(composed.map((c) => ({ slug: c.slug, content: c.content, source: c.source })));
         } catch (e) {
           console.error(`[background] memoize: post-write hook failed: ${e instanceof Error ? e.message : String(e)}`);
         }

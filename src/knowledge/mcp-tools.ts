@@ -15,7 +15,8 @@ import { gatedBrainCall, soleSlackSender, type ApprovalReq, type ApprovalRes, ty
 import { AGENT_SOURCE, PUBLIC_SOURCE, SHARED_SOURCE, agentSourceId, kbSourceId, noPerson, speakerProfileSource, storeKind, underLock, userSourceId, type BrainScope } from "./scope";
 import { carriedFields, composePage, readPageRecord, withFrontmatter, type TypedPageInput } from "./memory-pages";
 import { SUPERSEDED_TAG, getPageOrNull, supersededSlugs } from "./memory-trail";
-import { commitmentHandlers, mayRetireElsewhere } from "./commitment-tools";
+import { commitmentHandlers } from "./commitment-tools";
+import { isCommitmentElsewhere } from "./commitment-pages";
 import { agentIdReady } from "./agent-identity";
 import { conversationSlug, conversationSummarySlug, orderTimeline, readTimeline, type TimelineRow } from "../memory/brain-provider";
 import { isMemoryToolAlias, kbContract, KB_MEMOIZE_MAX_PAGES } from "../tools/contracts/kb";
@@ -101,7 +102,7 @@ export interface BrainToolDeps {
   think?: (question: string, scope: BrainScope) => Promise<unknown>;
   /** Told the pages a kb_memoize call wrote, after the write succeeded (the
    *  commitment index). Awaited, but a failure is logged, never returned. */
-  onWritten?: (pages: Array<{ slug: string; content: string; source: string; holdsSuperseded?: boolean }>, scope: BrainScope) => Promise<void> | void;
+  onWritten?: (pages: Array<{ slug: string; content: string; source: string }>, scope: BrainScope) => Promise<void> | void;
   /** Manager or approver of `channelId` (who may close any commitment). Absent: the gate's `isManager`. */
   privileged?: (userId: string, channelId: string) => Promise<boolean>;
   /** The persona and session a commitment_close is audited under. */
@@ -194,6 +195,8 @@ const hitSlug = (h: unknown): string | undefined =>
 
 export const PROFILE_REFUSAL = "refused: a profile is written only on that person's own turn";
 export const SUPERSEDE_REFUSAL = "refused: supersedes must name a page in the same memory";
+export const commitmentElsewhereRefusal = (slug: string): string =>
+  `${SUPERSEDE_REFUSAL}. ${slug} is a commitment kept in another memory: close it with commitment_close (slug ${slug}, status done or dropped)`;
 export const SELF_SUPERSEDE_REFUSAL = "refused: a page cannot supersede itself";
 export const SAME_CALL_SUPERSEDE_REFUSAL = "refused: a page cannot supersede a page written in the same call";
 export const DEMOTE_REFUSAL = "refused: a promoted copy is removed only by a person, outside a /1on1, while memory places are on";
@@ -651,17 +654,13 @@ export const brainHandlers = {
       // WRITE source itself (a read limited to it), so a page can only retire
       // one in the same memory, never one it merely reads.
       const inWriteSource: BrainScope = { ...scope, allowedSources: [scope.sourceId] };
-      // The one exception: a done or dropped commitment may name an open one of
-      // another memory the turn reads. That page is left untagged; readers and
-      // the index take `supersedes` as its retirement.
       const checked = new Set<string>();
-      const elsewhere = new Set<string>();
-      for (const pg of composed) {
-        const slug = pg.supersedes;
-        if (slug === undefined || checked.has(slug)) continue;
+      for (const slug of retired) {
+        if (checked.has(slug)) continue;
         if (!(await getPageOrNull(call, slug, inWriteSource))) {
-          if (!(await mayRetireElsewhere({ slug, content: pg.content, writeSource: scope.sourceId, scope: await d.scope(), gate, deps: d }))) return err(SUPERSEDE_REFUSAL);
-          elsewhere.add(slug);
+          // A commitment of another memory is closed there, by its own tool.
+          const elsewhere = await isCommitmentElsewhere(call, await d.scope(), slug, scope.sourceId);
+          return err(elsewhere ? commitmentElsewhereRefusal(slug) : SUPERSEDE_REFUSAL);
         }
         checked.add(slug);
       }
@@ -708,7 +707,7 @@ export const brainHandlers = {
             }
           }
           for (const pg of composed) {
-            if (pg.supersedes === undefined || elsewhere.has(pg.supersedes)) continue;
+            if (pg.supersedes === undefined) continue;
             try {
               results.push(await call("add_tag", { slug: pg.supersedes, tag: SUPERSEDED_TAG }, scope));
             } catch (e) {
@@ -724,7 +723,7 @@ export const brainHandlers = {
       if (!r.ok) return err(r.reason);
       if (d.onWritten) {
         try {
-          await d.onWritten(composed.map((pg) => ({ slug: pg.slug, content: pg.content, source: scope.sourceId, ...(pg.supersedes !== undefined ? { holdsSuperseded: !elsewhere.has(pg.supersedes) } : {}) })), scope);
+          await d.onWritten(composed.map((pg) => ({ slug: pg.slug, content: pg.content, source: scope.sourceId })), scope);
         } catch (e) {
           console.error(`[brain] kb_memoize: post-write hook failed: ${e instanceof Error ? e.message : String(e)}`);
         }

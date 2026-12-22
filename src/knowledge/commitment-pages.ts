@@ -1,12 +1,7 @@
 /**
- * Reading commitment pages across the memories a turn may read, and the one
- * rule by which a closing page in one memory retires an open commitment in
- * another. Shared by the per-turn `<open-commitments>` block, the commitment
- * tools and (the thread rule) the commitment index.
- *
- * Within one memory the `superseded` tag stays the authority. Across memories
- * no tag can be set from the writer's side, so a done or dropped page whose
- * `supersedes` names the slug is read as the retirement.
+ * Reading commitment pages across the memories a turn may read. Shared by the
+ * per-turn `<open-commitments>` block and the commitment tools. A commitment is
+ * retired only within its own memory, by the `superseded` tag.
  */
 import { parseThread } from "../proactive/due";
 import { readPageRecord } from "./memory-pages";
@@ -73,41 +68,19 @@ export async function scanSource(r: PageReader, scope: BrainScope, source: strin
 export const scanCommitments = (r: PageReader, scope: BrainScope): Promise<CommitmentScan[]> =>
   Promise.all(commitmentSources(scope).map((s) => scanSource(r, scope, s)));
 
+/** True when a memory the scope reads, other than `writeSource`, holds a commitment at `slug`. */
+export async function isCommitmentElsewhere(call: BrainOpCall, scope: BrainScope, slug: string, writeSource: string): Promise<boolean> {
+  const r = pageReader(call, scope);
+  for (const source of commitmentSources(scope)) {
+    if (source !== writeSource && (await r.page(slug, source))?.meta.type === "commitment") return true;
+  }
+  return false;
+}
+
 export const isClosed = (status: string | undefined): status is "done" | "dropped" => status === "done" || status === "dropped";
 
-/**
- * The collision guard between memories, which may each hold
- * `commitments/report`: when both pages name a thread it must be the same one.
- * When either names none, the slug is enough only if the closing page's own
- * source holds no commitment of that slug, open or closed (else the closing
- * page closed that one).
- */
-export function threadsAllow(closerThread: string | undefined, openThread: string | undefined, closerSourceHolds: boolean): boolean {
-  const a = closerThread?.trim();
-  const b = openThread?.trim();
-  if (a && b) return a === b;
-  return !closerSourceHolds;
-}
-
-/**
- * The page of another source that retires `open`, or null. A closing page older
- * than the open one does not count: the promise was made again since.
- */
-export function retiredElsewhere(open: CommitmentPage, scans: readonly CommitmentScan[]): CommitmentPage | null {
-  for (const s of scans) {
-    if (s.source === open.source) continue;
-    for (const c of s.pages) {
-      if (!isClosed(c.meta.status) || c.meta.supersedes !== open.slug) continue;
-      if (c.meta.as_of && open.meta.as_of && c.meta.as_of < open.meta.as_of) continue;
-      if (threadsAllow(c.meta.thread, open.meta.thread, s.slugs.has(open.slug))) return c;
-    }
-  }
-  return null;
-}
-
-/** The open commitments of these scans that nothing retires. */
-export const openCommitmentPages = (scans: readonly CommitmentScan[]): CommitmentPage[] =>
-  scans.flatMap((s) => s.pages).filter((p) => p.meta.status === "open" && retiredElsewhere(p, scans) === null);
+/** The commitments of these scans that are still open. */
+export const openCommitmentPages = (scans: readonly CommitmentScan[]): CommitmentPage[] => scans.flatMap((s) => s.pages).filter((p) => p.meta.status === "open");
 
 /**
  * With memory places on, the persona-wide slice still holds older pages: one

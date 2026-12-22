@@ -1,7 +1,6 @@
 /**
- * `commitment_close` and `commitment_list` (slaude_kb), and the access rule
- * they share with a memory_save page that closes a commitment of another
- * memory.
+ * `commitment_close` and `commitment_list` (slaude_kb). commitment_close is the
+ * only way a commitment of another memory than the turn's own is closed.
  *
  * A commitment is closed in the memory that holds it, so every reader of that
  * memory sees it closed. The write needs no approval card because nothing the
@@ -22,15 +21,13 @@ import {
   openCommitmentPages,
   pageReader,
   scanCommitments,
-  threadsAllow,
   type CommitmentPage,
   type CommitmentScan,
 } from "./commitment-pages";
 import { soleSlackSender, type GateInput, type TurnSender } from "./gated-dispatch";
-import { composePage, parseFrontmatter } from "./memory-pages";
+import { composePage } from "./memory-pages";
 import { SUPERSEDED_TAG, getPageOrNull } from "./memory-trail";
 import { humanizeBrainError, type BrainToolDeps } from "./mcp-tools";
-import type { WrittenPage } from "../proactive/commitment-index";
 import { AGENT_SOURCE, agentSourceId, noPerson, storeKind, underLock, type BrainScope } from "./scope";
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
@@ -116,7 +113,7 @@ const fullSlug = (slug: string): string => {
 };
 
 /** Tell the commitment index about close pages. Best effort: the page is the truth. */
-async function index(d: BrainToolDeps, pages: WrittenPage[], scope: BrainScope): Promise<void> {
+async function index(d: BrainToolDeps, pages: Array<{ slug: string; content: string; source: string }>, scope: BrainScope): Promise<void> {
   if (!d.onWritten || pages.length === 0) return;
   try {
     await d.onWritten(pages, scope);
@@ -125,35 +122,16 @@ async function index(d: BrainToolDeps, pages: WrittenPage[], scope: BrainScope):
   }
 }
 
-/** The closing pages that name `slug`, as the index reads them. */
-const closersOf = (slug: string, scans: readonly CommitmentScan[]) =>
-  scans
-    .flatMap((s) => s.pages.map((p) => ({ ...p, holds: s.slugs.has(slug) })))
-    .filter((p) => isClosed(p.meta.status) && p.meta.supersedes === slug)
-    .map((p) => ({
-      holdsSuperseded: p.holds,
-      slug: p.slug,
-      source: p.source,
-      content: ["---", "type: commitment", `status: ${p.meta.status}`, `supersedes: ${JSON.stringify(slug)}`, ...(p.meta.thread ? [`thread: ${JSON.stringify(p.meta.thread)}`] : []), "---", ""].join("\n"),
-    }));
+/** The closing pages that name `slug`. */
+const closersOf = (slug: string, scans: readonly CommitmentScan[]): CommitmentPage[] =>
+  scans.flatMap((s) => s.pages).filter((p) => isClosed(p.meta.status) && p.meta.supersedes === slug);
 
-/**
- * May a memory_save page retire `slug` although its own memory does not hold
- * it? Only a done or dropped commitment, only an open commitment of a memory
- * this turn reads, under the close rule, and never out of a /1on1.
- */
-export async function mayRetireElsewhere(o: { slug: string; content: string; writeSource: string; scope: BrainScope; gate: GateInput; deps: BrainToolDeps }): Promise<boolean> {
-  const { meta } = parseFrontmatter(o.content);
-  if (meta.type !== "commitment" || !isClosed(meta.status) || underLock(o.gate)) return false;
-  const reader = pageReader(o.deps.call ?? brainCall, o.scope);
-  const scans = await scanCommitments(reader, o.scope);
-  const who = callerOf(o.gate, o.scope);
-  for (const p of openCommitmentPages(scans)) {
-    if (p.slug !== o.slug || p.source === o.writeSource || !threadsAllow(meta.thread, p.meta.thread, false)) continue;
-    if (await mayClose(p, who, o.gate, o.deps)) return true;
-  }
-  return false;
-}
+/** A closing page as the index reads it. */
+const forIndex = (p: CommitmentPage) => ({
+  slug: p.slug,
+  source: p.source,
+  content: ["---", "type: commitment", `status: ${p.meta.status}`, `supersedes: ${JSON.stringify(p.meta.supersedes)}`, "---", ""].join("\n"),
+});
 
 export const commitmentHandlers = {
   async commitment_close(p: { slug: string; status: "done" | "dropped"; reason: string }, d: BrainToolDeps): Promise<ToolResult> {
@@ -172,7 +150,7 @@ export const commitmentHandlers = {
       if (open.length === 0) {
         if (!scans.some((s) => s.slugs.has(slug))) return err(`no commitment ${slug} in what this turn can read (see commitment_list)`);
         // Closed already: settle an index row a page written by hand may have left open.
-        await index(d, closersOf(slug, scans), base);
+        await index(d, closersOf(slug, scans).map(forIndex), base);
         return ok({ slug, result: "already closed or superseded; nothing was written" });
       }
       let target: CommitmentPage | undefined;
@@ -189,22 +167,30 @@ export const commitmentHandlers = {
         return err(`refused: ${slug} is in ${storeKind(source)} memory, which is not written without approval; use memory_save there, with a new slug and supersedes ${slug}`);
       }
       const scope: BrainScope = { ...base, sourceId: source, allowedSources: [source], ...(hasPlacePrefix(source) ? { placeAgent: base.placeAgent ?? gate.agentId } : {}) };
-      let page = `${slug}-${p.status}`;
-      for (let n = 2; await getPageOrNull(call, page, scope); n++) page = `${slug}-${p.status}-${n}`;
-      const { thread, beneficiary } = target.meta;
-      const composed = composePage(
-        { slug: page, content: reason, type: "commitment", supersedes: slug, fields: { beneficiary: beneficiary ?? "unknown", ...(thread ? { thread } : {}), status: p.status } },
-        new Date(),
-      );
-      if ("error" in composed) return err(composed.error);
-      await call("put_page", { slug: page, content: composed.content }, scope);
+      // A closing page already there is an earlier call that did not finish: only the tag and the index are left.
+      // One older than the commitment closed an earlier promise at this slug, not this one.
+      const written = closersOf(slug, scans).find((c) => c.source === source && !(c.meta.as_of && target.meta.as_of && c.meta.as_of < target.meta.as_of));
+      const status = written && isClosed(written.meta.status) ? written.meta.status : p.status;
+      let page = written?.slug ?? `${slug}-${p.status}`;
+      let content: string;
+      if (written) content = forIndex(written).content;
+      else {
+        for (let n = 2; await getPageOrNull(call, page, scope); n++) page = `${slug}-${p.status}-${n}`;
+        const { thread, beneficiary } = target.meta;
+        const composed = composePage(
+          { slug: page, content: reason, type: "commitment", supersedes: slug, fields: { beneficiary: beneficiary ?? "unknown", ...(thread ? { thread } : {}), status: p.status } },
+          new Date(),
+        );
+        if ("error" in composed) return err(composed.error);
+        content = composed.content;
+        await call("put_page", { slug: page, content }, scope);
+      }
       try {
         await call("add_tag", { slug, tag: SUPERSEDED_TAG }, scope);
       } catch (e) {
         return err(`commitment_close wrote ${page}, but tagging ${slug} as ${SUPERSEDED_TAG} failed (${e instanceof Error ? e.message : String(e)}). Retry the same commitment_close call.`);
       }
-      // The index reads the writer's own scope, so it closes rows of the other memories too.
-      await index(d, [{ slug: page, content: composed.content, source, holdsSuperseded: true }], { ...base, sourceId: source });
+      await index(d, [{ slug: page, content, source }], { ...base, sourceId: source });
       const ctx = d.auditCtx?.() ?? {};
       auditCommitmentClosed({
         ...ctx,
@@ -214,10 +200,10 @@ export const commitmentHandlers = {
         source,
         slug,
         page,
-        status: p.status,
+        status,
         reason,
       });
-      return ok({ closed: slug, source, status: p.status, page });
+      return ok({ closed: slug, source, status, page });
     } catch (e) {
       return err(humanizeBrainError("commitment_close", e));
     }
