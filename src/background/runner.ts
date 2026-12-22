@@ -308,6 +308,7 @@ export async function runPass(spec: PassSpec, deps: RunnerDeps): Promise<PassRes
           personaId: spec.personaId,
           teamId: spec.scope.kind === "user" ? spec.scope.teamId || null : null,
           runAs: spec.scope.kind === "user" ? spec.scope.userId : null,
+          readableSources: spec.scope.kind === "user" ? [] : passReadSources(spec.scope, spec.agentId, kbSources),
           allowedThreads: spec.threads ?? [],
           writtenAt: deps.now(),
         }),

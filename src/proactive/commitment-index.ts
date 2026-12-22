@@ -6,11 +6,13 @@
  * re-indexes it.
  *
  *   status open       → upsert, with the due time parsed (due.ts)
- *   status done|dropped → close the page it supersedes and its own slug
+ *   status done|dropped → close the page it supersedes and its own slug, and the
+ *                         superseded one in any other source the writer reads
  *   anything else       → ignored (no thread, no due, no beneficiary)
  */
 import { env } from "../config/env";
 import * as Commitments from "../db/commitments";
+import { threadsAllow } from "../knowledge/commitment-pages";
 import { parseFrontmatter } from "../knowledge/memory-pages";
 import { userSourceId, type BrainScope } from "../knowledge/scope";
 import { parseDue, parseThread } from "./due";
@@ -30,6 +32,8 @@ export interface IndexInput {
    *  only in a thread it was written from, never one the page merely names. */
   allowedThreads: readonly string[];
   writtenAt: Date;
+  /** The other sources the writer reads: a closing page also closes the row it supersedes there. */
+  readableSources?: readonly string[];
 }
 
 export type IndexResult = "indexed" | "closed" | "ignored";
@@ -54,6 +58,15 @@ export async function indexCommitment(i: IndexInput): Promise<IndexResult> {
     let closed = false;
     for (const slug of new Set([meta.supersedes, i.slug].filter((s): s is string => !!s))) {
       if (await Commitments.close({ agentId: i.agentId, source: i.source, slug }, status)) closed = true;
+    }
+    if (meta.supersedes) {
+      for (const source of new Set(i.readableSources ?? [])) {
+        if (source === i.source || source.startsWith("kb-")) continue;
+        const key = { agentId: i.agentId, source, slug: meta.supersedes };
+        const row = await Commitments.get(key);
+        if (!row || !threadsAllow(meta.thread, `${row.channelId}:${row.threadTs}`)) continue;
+        if (await Commitments.close(key, status)) closed = true;
+      }
     }
     return closed ? "closed" : "ignored";
   }
