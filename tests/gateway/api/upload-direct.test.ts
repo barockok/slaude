@@ -285,7 +285,7 @@ describe("upload_complete", () => {
     await call("upload_complete", { handle: b.data.handle });
     await flushAudits();
     const rows = await db.query<{ action: string; channel_id: string | null; details: string | Record<string, unknown>; summary: string }>(
-      `SELECT action, channel_id, details, summary FROM audit_events WHERE action = ?`, ["surface.upload"],
+      `SELECT action, channel_id, details, summary FROM audit_events WHERE action = ? ORDER BY at, id`, ["surface.upload"],
     );
     const row = rows.at(-1)!;
     expect(row.channel_id).toBe("C1");
