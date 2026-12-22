@@ -34,8 +34,9 @@ export function messageToText(m: any): string {
         if (!text) push(richText(b.elements));
         break;
       case "table":
-        // A pasted table is never in `text`: Slack keeps only the words around it.
-        push(tableText(b.rows));
+        // A pasted table is never in `text`: Slack keeps only the words around it. A message posted
+        // as markdown (an agent's own) already carries the table in `text`, so it is not read twice.
+        if (!tableInText(b.rows, text)) push(tableText(b.rows));
         break;
     }
   }
@@ -89,6 +90,19 @@ function tableText(rows: unknown): string {
   const width = Math.max(...cells.map((r) => r.length));
   const line = (r: string[]) => `| ${Array.from({ length: width }, (_, i) => r[i] ?? "").join(" | ")} |`;
   return [line(cells[0]!), line(Array(width).fill("---")), ...cells.slice(1).map(line)].join("\n");
+}
+
+// Whether `text` already holds the table: every non-empty cell of its first two rows (the header and
+// the first data row) appears in it. Header words alone can occur in ordinary prose, so a data row is
+// required too; a table of one row is never treated as present.
+function tableInText(rows: unknown, text: string): boolean {
+  if (!text || !Array.isArray(rows) || rows.length < 2) return false;
+  const cells = rows
+    .slice(0, 2)
+    .flatMap((r) => (Array.isArray(r) ? r.map(tableCell) : []))
+    .map((c) => c.replace(/\\\|/g, "|"))
+    .filter(Boolean);
+  return cells.length > 0 && cells.every((c) => text.includes(c));
 }
 
 function tableCell(c: any): string {

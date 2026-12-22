@@ -253,6 +253,18 @@ describe("table blocks", () => {
     expect(messageToText(m)).toBe(["| a\\|b | c |", "| --- | --- |", "| line one line two |  |"].join("\n"));
   });
 
+  test("an agent's own message already carries its table in text: the table block is not read twice", () => {
+    // The shape Slack stores for a reply posted as a markdown block: `text` holds the markdown, flattened.
+    const text = "Results: | Col A | Col B | | --- | --- | | a1 | b1 | | a2 | b2 | End.";
+    const m = { text, blocks: [table([[rt("Col A"), rt("Col B")], [rt("a1"), rt("b1")], [rt("a2"), rt("b2")]])] };
+    expect(messageToText(m)).toBe(text);
+  });
+
+  test("a table whose header words happen to be in the text, but not its rows, is still read", () => {
+    const m = { text: "check the Status of each Bank", blocks: [table([[rt("Bank"), rt("Status")], [rt("Bank A"), rt("failed")]])] };
+    expect(messageToText(m)).toBe(["check the Status of each Bank", "| Bank | Status |", "| --- | --- |", "| Bank A | failed |"].join("\n"));
+  });
+
   test("an empty or malformed table adds nothing", () => {
     expect(messageToText({ text: "hi", blocks: [table([])] })).toBe("hi");
     expect(messageToText({ text: "hi", blocks: [{ type: "table" }] })).toBe("hi");
