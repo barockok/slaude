@@ -158,3 +158,24 @@ export function auditSkill(
     },
   });
 }
+
+/** commitment.closed: commitment_close wrote a done or dropped page into the
+ *  commitment's own memory. `userId` is the asker; a turn nobody asked for
+ *  records the agent. */
+export function auditCommitmentClosed(
+  a: ThreadCtx & { userId?: string; agentId?: string; source: string; slug: string; page: string; status: "done" | "dropped"; reason: string },
+): void {
+  emitAudit({
+    persona: a.persona,
+    actorKind: a.userId ? "slack_user" : "agent",
+    actorId: a.userId ?? a.agentId ?? "unknown",
+    action: "commitment.closed",
+    targetKind: "commitment",
+    targetId: `${a.source}/${a.slug}`,
+    sessionId: a.sessionId,
+    channelId: a.channelId,
+    threadTs: a.threadTs,
+    summary: `commitment ${a.slug} closed as ${a.status}`,
+    details: { source: a.source, page: a.page, status: a.status, reason: a.reason },
+  });
+}

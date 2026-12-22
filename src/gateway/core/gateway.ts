@@ -136,7 +136,7 @@ import { KB_NOT_LOCAL, kbStatusText, startKbRefresh } from "../../knowledge/kb-c
 import { refreshKbs } from "../../knowledge/kb-refresh";
 import { scheduleNightlyMaintenance } from "../../knowledge/brain-cycle";
 import { trackBrainWork, whileClosing } from "../../knowledge/brain-work";
-import { agentSourceId, channelTrustFor, resolveBrainScope, underLock, type ChannelTrust } from "../../knowledge/scope";
+import { agentSourceId, channelTrustFor, resolveBrainScope, underLock, type ChannelTrust, storeKind } from "../../knowledge/scope";
 import { gather } from "../../knowledge/gather";
 import { gateKey, gateRunnerFromEnv, type GateConsult, type GateRunner } from "../gate/runner";
 import { buildGateInput, isAgentAuthor, type GateContextDeps } from "../gate/context";
@@ -1908,6 +1908,8 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
           // manager grant does not count: the same lookup over the soul's own grants.
           promoteApprovers: () => brainManagersOf(ctx, true),
           requestApproval: (r) => surface.requestApproval(r),
+          privileged: (userId, channelId) => isManagerOrApprover(ctx.personaId, userId, channelId, ctx.teamId),
+          auditCtx: () => ({ persona: ctx.personaId ?? "default", sessionId: sessionId ?? null }),
           // A commitment written here is indexed for the promise scheduler (phase E).
           onWritten: async (pages, scope) =>
             indexWritten(pages, {
@@ -1917,6 +1919,8 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
               runAs: runAsOf(scope),
               allowedThreads: [`${ctx.channel}:${ctx.threadTs}`],
               writtenAt: new Date(),
+              // A write from a /1on1 (a person's own slice) closes nothing outside it.
+              readableSources: storeKind(scope.sourceId) === "personal" ? [] : scope.allowedSources,
             }),
         }
       : undefined;

@@ -168,6 +168,8 @@ const FIXTURES: Record<string, Record<string, Fixture>> = {
     memory_graph: { input: { slug: "s" }, expect: "not_mounted" },
     memory_save: { input: { pages: [{ slug: "s", content: "c", summary: "m" }] }, expect: "not_mounted" },
     memory_thread_history: { input: {}, expect: "not_mounted" },
+    commitment_close: { input: { slug: "s", status: "done", reason: "r" }, expect: "not_mounted" },
+    commitment_list: { input: {}, expect: "not_mounted" },
     memory_delete: { input: { slug: "s", reason: "r" }, expect: "not_mounted" },
   },
 };

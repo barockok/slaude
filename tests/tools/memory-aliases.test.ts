@@ -56,7 +56,7 @@ describe("memory tool contract", () => {
     });
     expect(memoryToolTwin("memory_about")).toBeNull();
     expect(Object.keys(kbContract.tools).sort()).toEqual(
-      [...PAIRS.flat(), "memory_about"].sort(),
+      [...PAIRS.flat(), "memory_about", "commitment_close", "commitment_list"].sort(),
     );
   });
 
@@ -256,8 +256,8 @@ describe("SLAUDE_MEMORY_TOOL_ALIASES", () => {
     managers: () => ["U1"],
     requestApproval: async () => ({ approved: true, by: "U1" }) as any,
   };
-  const MEMORY_NAMES = [...PAIRS.map(([m]) => m), "memory_about"].sort();
-  const ALL_NAMES = [...PAIRS.flat(), "memory_about"].sort();
+  const MEMORY_NAMES = [...PAIRS.map(([m]) => m), "memory_about", "commitment_close", "commitment_list"].sort();
+  const ALL_NAMES = [...PAIRS.flat(), "memory_about", "commitment_close", "commitment_list"].sort();
 
   async function listed(): Promise<string[]> {
     const client = await connect(createKbMcp(deps));
