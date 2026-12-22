@@ -33,6 +33,10 @@ export function messageToText(m: any): string {
         // A human message's rich_text mirrors `text`; only use it as a fallback.
         if (!text) push(richText(b.elements));
         break;
+      case "table":
+        // A pasted table is never in `text`: Slack keeps only the words around it.
+        push(tableText(b.rows));
+        break;
     }
   }
 
@@ -73,6 +77,23 @@ export function messageBot(m: any): { bot_id?: string; bot_name?: string } {
     ...(typeof m?.bot_id === "string" && m.bot_id ? { bot_id: m.bot_id } : {}),
     ...(typeof name === "string" && name ? { bot_name: name } : {}),
   };
+}
+
+// A `table` block as a markdown table: the first row is the header. A cell is a
+// `rich_text` or `raw_text` element; each becomes one line, with `|` escaped so
+// it cannot split a column. Rows shorter than the widest are padded.
+function tableText(rows: unknown): string {
+  if (!Array.isArray(rows)) return "";
+  const cells = rows.map((r) => (Array.isArray(r) ? r.map(tableCell) : []));
+  if (!cells.some((r) => r.some(Boolean))) return "";
+  const width = Math.max(...cells.map((r) => r.length));
+  const line = (r: string[]) => `| ${Array.from({ length: width }, (_, i) => r[i] ?? "").join(" | ")} |`;
+  return [line(cells[0]!), line(Array(width).fill("---")), ...cells.slice(1).map(line)].join("\n");
+}
+
+function tableCell(c: any): string {
+  const raw = c?.type === "raw_text" ? (c.text ?? "") : c?.type === "rich_text" ? richText(c.elements) : "";
+  return String(raw).replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|").trim();
 }
 
 // The children of a `rich_text` block (section, list, preformatted, quote)

@@ -223,3 +223,39 @@ describe("rich_text inline elements", () => {
     expect(messageToText(rich([{ type: "something_new" }]))).toBe("");
   });
 });
+
+describe("table blocks", () => {
+  const rt = (text: string, style?: Record<string, boolean>) => ({ type: "rich_text", elements: [{ type: "rich_text_section", elements: [{ type: "text", text, ...(style ? { style } : {}) }] }] });
+  const table = (rows: any[][]) => ({ type: "table", rows });
+
+  test("a human message with a table: the rows reach the agent as a markdown table after the text", () => {
+    const m = {
+      text: "<@U0AGENT> find the logs of these ids",
+      blocks: [
+        { type: "rich_text", elements: [{ type: "rich_text_section", elements: [{ type: "user", user_id: "U0AGENT" }, { type: "text", text: " find the logs of these ids" }] }] },
+        table([
+          [rt("Bank", { bold: true }), rt("Status", { bold: true }), rt("Transaction ID", { bold: true })],
+          [rt("Bank A"), rt("failed"), rt("11111111-aaaa")],
+          [rt("Bank B"), rt("ok"), rt("22222222-bbbb")],
+        ]),
+      ],
+    };
+    expect(messageToText(m)).toBe(
+      ["<@U0AGENT> find the logs of these ids", "| Bank | Status | Transaction ID |", "| --- | --- | --- |", "| Bank A | failed | 11111111-aaaa |", "| Bank B | ok | 22222222-bbbb |"].join("\n"),
+    );
+  });
+
+  test("raw_text cells, pipes and line breaks inside a cell, and ragged rows", () => {
+    const m = {
+      text: "",
+      blocks: [table([[{ type: "raw_text", text: "a|b" }, { type: "raw_text", text: "c" }], [rt("line one\nline two")]])],
+    };
+    expect(messageToText(m)).toBe(["| a\\|b | c |", "| --- | --- |", "| line one line two |  |"].join("\n"));
+  });
+
+  test("an empty or malformed table adds nothing", () => {
+    expect(messageToText({ text: "hi", blocks: [table([])] })).toBe("hi");
+    expect(messageToText({ text: "hi", blocks: [{ type: "table" }] })).toBe("hi");
+    expect(messageToText({ text: "hi", blocks: [table([[null, {}]])] })).toBe("hi");
+  });
+});
