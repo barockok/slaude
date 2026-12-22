@@ -110,7 +110,7 @@ export function checkEnvelope(row: CommitmentRow, last: boolean): string {
     ON_NO_CHANGE_RULE:
       row.onNoChange === "close-in-one-line" ? "say in one line that it is not there yet." : "call pass; say nothing.",
     LAST_RULE: last
-      ? "This is the last check. If it is still unresolved, say in one line that you couldn't confirm it, then write the commitment again as dropped (a new slug, `supersedes` naming it)."
+      ? "This is the last check. If it is still unresolved, say in one line that you couldn't confirm it, then close it with `commitment_close` (status `dropped`)."
       : "",
   });
 }
