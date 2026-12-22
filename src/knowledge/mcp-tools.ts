@@ -101,7 +101,7 @@ export interface BrainToolDeps {
   think?: (question: string, scope: BrainScope) => Promise<unknown>;
   /** Told the pages a kb_memoize call wrote, after the write succeeded (the
    *  commitment index). Awaited, but a failure is logged, never returned. */
-  onWritten?: (pages: Array<{ slug: string; content: string; source: string }>, scope: BrainScope) => Promise<void> | void;
+  onWritten?: (pages: Array<{ slug: string; content: string; source: string; holdsSuperseded?: boolean }>, scope: BrainScope) => Promise<void> | void;
   /** Manager or approver of `channelId` (who may close any commitment). Absent: the gate's `isManager`. */
   privileged?: (userId: string, channelId: string) => Promise<boolean>;
   /** The persona and session a commitment_close is audited under. */
@@ -724,7 +724,7 @@ export const brainHandlers = {
       if (!r.ok) return err(r.reason);
       if (d.onWritten) {
         try {
-          await d.onWritten(composed.map((pg) => ({ slug: pg.slug, content: pg.content, source: scope.sourceId })), scope);
+          await d.onWritten(composed.map((pg) => ({ slug: pg.slug, content: pg.content, source: scope.sourceId, ...(pg.supersedes !== undefined ? { holdsSuperseded: !elsewhere.has(pg.supersedes) } : {}) })), scope);
         } catch (e) {
           console.error(`[brain] kb_memoize: post-write hook failed: ${e instanceof Error ? e.message : String(e)}`);
         }

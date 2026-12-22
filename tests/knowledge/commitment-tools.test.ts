@@ -208,6 +208,29 @@ describe("commitment_close", () => {
   });
 });
 
+describe("a place's own report and an unrelated one in persona memory", () => {
+  test("closing the place's leaves the persona's open, listed and indexed", async () => {
+    const fb = fakeBrain();
+    await putBare(fb, PERSONA, "commitments/report");
+    await put(fb, PLACE, "commitments/report", {});
+    await indexCommitment({ agentId: AGENT, source: PERSONA, slug: "commitments/report", content: "---\ntype: commitment\nstatus: open\nbeneficiary: U0BOB\nthread: C0AWAY:1.1\ndue: later\n---\nx", personaId: "default", teamId: "T0TEAM", runAs: null, allowedThreads: ["C0AWAY:1.1"], writtenAt: NOW });
+    const d = deps(fb, { userId: "U0BOB" });
+    expect(JSON.parse(text(await close(d, "report"))).source).toBe(PLACE);
+    expect((await list(d)).map((c) => c.source)).toEqual([PERSONA]);
+    expect((await Commitments.get({ agentId: AGENT, source: PERSONA, slug: "commitments/report" }))?.status).toBe("open");
+  });
+
+  test("the same when the place's is closed by memory_save, and re-indexing keeps it open", async () => {
+    const fb = fakeBrain();
+    await putBare(fb, PERSONA, "commitments/report");
+    await put(fb, PLACE, "commitments/report", {});
+    const d = deps(fb, { userId: "U0BOB" });
+    const r = await brainHandlers.kb_memoize({ pages: [{ slug: "commitments/report-done", content: "Sent.", summary: "done", type: "commitment", fields: { status: "done", beneficiary: "U0BOB" }, supersedes: "commitments/report" }] }, d);
+    expect(r.isError).toBeUndefined();
+    expect((await list(d)).map((c) => c.source)).toEqual([PERSONA]);
+  });
+});
+
 describe("commitment_list", () => {
   test("another channel's commitments stay hidden", async () => {
     const fb = fakeBrain();

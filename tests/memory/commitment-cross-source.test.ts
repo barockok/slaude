@@ -60,10 +60,20 @@ describe("<open-commitments> across memories", () => {
     expect(await shown([open(), [PLACE, "commitments/again", page({ beneficiary: "U0BOB" }, "commitments/report")]])).toBe(true);
   });
 
-  test("the thread guard falls back to the slug when either side names none", () => {
-    expect(threadsAllow(undefined, THREAD)).toBe(true);
-    expect(threadsAllow(THREAD, undefined)).toBe(true);
-    expect(threadsAllow(THREAD, "C0AWAY:1.1")).toBe(false);
+  test("the thread guard falls back to the slug only when the closer's own source has no such slug", () => {
+    expect(threadsAllow(undefined, THREAD, false)).toBe(true);
+    expect(threadsAllow(THREAD, undefined, false)).toBe(true);
+    expect(threadsAllow(THREAD, "C0AWAY:1.1", false)).toBe(false);
+    expect(threadsAllow(undefined, undefined, true)).toBe(false);
+    expect(threadsAllow(THREAD, undefined, true)).toBe(false);
+    expect(threadsAllow(THREAD, THREAD, true)).toBe(true);
+  });
+
+  test("a place closing its own report leaves the persona's unrelated one open", async () => {
+    // The place's original, open or closed, in the same memory as its closing page.
+    for (const status of ["open", "done"]) {
+      expect(await shown([open(), [PLACE, "commitments/report", page({ beneficiary: "U0BOB", status })], closer()])).toBe(true);
+    }
   });
 });
 
@@ -81,6 +91,16 @@ describe("the commitment index across memories", () => {
     await seed();
     expect(await write({})).toBe("closed");
     expect(await status()).toBe("dropped");
+  });
+
+  test("a place closing its own thread-less report leaves the persona's row open", async () => {
+    await seed();
+    // The writer says its own memory holds the slug, or a row there does.
+    expect(await write({}, { holdsSuperseded: true })).toBe("ignored");
+    await indexCommitment({ ...base, source: PLACE, slug: "commitments/report", content: page({ thread: THREAD, due: "later" }) });
+    expect(await write({})).toBe("closed");
+    expect((await Commitments.get({ agentId: "AGENT1", source: PLACE, slug: "commitments/report" }))?.status).toBe("dropped");
+    expect(await status()).toBe("open");
   });
 
   test("not one it cannot read, another agent's, or another thread's", async () => {

@@ -77,13 +77,16 @@ export const isClosed = (status: string | undefined): status is "done" | "droppe
 
 /**
  * The collision guard between memories, which may each hold
- * `commitments/report`: when both pages name a thread it must be the same one;
- * when either names none, the slug alone decides.
+ * `commitments/report`: when both pages name a thread it must be the same one.
+ * When either names none, the slug is enough only if the closing page's own
+ * source holds no commitment of that slug, open or closed (else the closing
+ * page closed that one).
  */
-export function threadsAllow(closerThread: string | undefined, openThread: string | undefined): boolean {
+export function threadsAllow(closerThread: string | undefined, openThread: string | undefined, closerSourceHolds: boolean): boolean {
   const a = closerThread?.trim();
   const b = openThread?.trim();
-  return !a || !b || a === b;
+  if (a && b) return a === b;
+  return !closerSourceHolds;
 }
 
 /**
@@ -96,7 +99,7 @@ export function retiredElsewhere(open: CommitmentPage, scans: readonly Commitmen
     for (const c of s.pages) {
       if (!isClosed(c.meta.status) || c.meta.supersedes !== open.slug) continue;
       if (c.meta.as_of && open.meta.as_of && c.meta.as_of < open.meta.as_of) continue;
-      if (threadsAllow(c.meta.thread, open.meta.thread)) return c;
+      if (threadsAllow(c.meta.thread, open.meta.thread, s.slugs.has(open.slug))) return c;
     }
   }
   return null;

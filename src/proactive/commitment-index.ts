@@ -34,6 +34,8 @@ export interface IndexInput {
   writtenAt: Date;
   /** The other sources the writer reads: a closing page also closes the row it supersedes there. */
   readableSources?: readonly string[];
+  /** Whether `source` itself holds the superseded slug, when the writer knows; else a row there says so. */
+  holdsSuperseded?: boolean;
 }
 
 export type IndexResult = "indexed" | "closed" | "ignored";
@@ -60,11 +62,12 @@ export async function indexCommitment(i: IndexInput): Promise<IndexResult> {
       if (await Commitments.close({ agentId: i.agentId, source: i.source, slug }, status)) closed = true;
     }
     if (meta.supersedes) {
+      const holds = i.holdsSuperseded ?? (await Commitments.get({ agentId: i.agentId, source: i.source, slug: meta.supersedes })) !== null;
       for (const source of new Set(i.readableSources ?? [])) {
         if (source === i.source || source.startsWith("kb-")) continue;
         const key = { agentId: i.agentId, source, slug: meta.supersedes };
         const row = await Commitments.get(key);
-        if (!row || !threadsAllow(meta.thread, `${row.channelId}:${row.threadTs}`)) continue;
+        if (!row || !threadsAllow(meta.thread, `${row.channelId}:${row.threadTs}`, holds)) continue;
         if (await Commitments.close(key, status)) closed = true;
       }
     }
@@ -103,8 +106,15 @@ export async function indexCommitment(i: IndexInput): Promise<IndexResult> {
   return "indexed";
 }
 
+export interface WrittenPage {
+  slug: string;
+  content: string;
+  source: string;
+  holdsSuperseded?: boolean;
+}
+
 /** indexCommitment for each written page, best effort: a failure is logged, never thrown. */
-export async function indexWritten(pages: ReadonlyArray<{ slug: string; content: string; source: string }>, ctx: Omit<IndexInput, "slug" | "content" | "source">): Promise<void> {
+export async function indexWritten(pages: ReadonlyArray<WrittenPage>, ctx: Omit<IndexInput, "slug" | "content" | "source" | "holdsSuperseded">): Promise<void> {
   for (const p of pages) {
     try {
       await indexCommitment({ ...ctx, ...p });

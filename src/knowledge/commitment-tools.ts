@@ -30,6 +30,7 @@ import { soleSlackSender, type GateInput, type TurnSender } from "./gated-dispat
 import { composePage, parseFrontmatter } from "./memory-pages";
 import { SUPERSEDED_TAG, getPageOrNull } from "./memory-trail";
 import { humanizeBrainError, type BrainToolDeps } from "./mcp-tools";
+import type { WrittenPage } from "../proactive/commitment-index";
 import { AGENT_SOURCE, agentSourceId, noPerson, storeKind, underLock, type BrainScope } from "./scope";
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
@@ -115,7 +116,7 @@ const fullSlug = (slug: string): string => {
 };
 
 /** Tell the commitment index about close pages. Best effort: the page is the truth. */
-async function index(d: BrainToolDeps, pages: Array<{ slug: string; content: string; source: string }>, scope: BrainScope): Promise<void> {
+async function index(d: BrainToolDeps, pages: WrittenPage[], scope: BrainScope): Promise<void> {
   if (!d.onWritten || pages.length === 0) return;
   try {
     await d.onWritten(pages, scope);
@@ -127,9 +128,10 @@ async function index(d: BrainToolDeps, pages: Array<{ slug: string; content: str
 /** The closing pages that name `slug`, as the index reads them. */
 const closersOf = (slug: string, scans: readonly CommitmentScan[]) =>
   scans
-    .flatMap((s) => s.pages)
+    .flatMap((s) => s.pages.map((p) => ({ ...p, holds: s.slugs.has(slug) })))
     .filter((p) => isClosed(p.meta.status) && p.meta.supersedes === slug)
     .map((p) => ({
+      holdsSuperseded: p.holds,
       slug: p.slug,
       source: p.source,
       content: ["---", "type: commitment", `status: ${p.meta.status}`, `supersedes: ${JSON.stringify(slug)}`, ...(p.meta.thread ? [`thread: ${JSON.stringify(p.meta.thread)}`] : []), "---", ""].join("\n"),
@@ -147,7 +149,7 @@ export async function mayRetireElsewhere(o: { slug: string; content: string; wri
   const scans = await scanCommitments(reader, o.scope);
   const who = callerOf(o.gate, o.scope);
   for (const p of openCommitmentPages(scans)) {
-    if (p.slug !== o.slug || p.source === o.writeSource || !threadsAllow(meta.thread, p.meta.thread)) continue;
+    if (p.slug !== o.slug || p.source === o.writeSource || !threadsAllow(meta.thread, p.meta.thread, false)) continue;
     if (await mayClose(p, who, o.gate, o.deps)) return true;
   }
   return false;
@@ -202,7 +204,7 @@ export const commitmentHandlers = {
         return err(`commitment_close wrote ${page}, but tagging ${slug} as ${SUPERSEDED_TAG} failed (${e instanceof Error ? e.message : String(e)}). Retry the same commitment_close call.`);
       }
       // The index reads the writer's own scope, so it closes rows of the other memories too.
-      await index(d, [{ slug: page, content: composed.content, source }], { ...base, sourceId: source });
+      await index(d, [{ slug: page, content: composed.content, source, holdsSuperseded: true }], { ...base, sourceId: source });
       const ctx = d.auditCtx?.() ?? {};
       auditCommitmentClosed({
         ...ctx,
