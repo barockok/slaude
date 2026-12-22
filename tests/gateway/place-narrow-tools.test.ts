@@ -108,3 +108,83 @@ describe("list_cron_jobs", () => {
     });
   }
 });
+
+describe("cron job tools by id", () => {
+  // placeFor keeps an answer for minutes and the boundaries are recreated per test, so each test asks from its own thread.
+  let turn = 0;
+  beforeEach(() => void turn++);
+  const ctx = (channel: string) => ({ channel, userId: "U0MGR", teamId: TEAM, threadTs: `200.${turn}` }) as SlackContext;
+  const tools: [string, (c: SlackContext, jobId: string) => ReturnType<typeof adminHandlers.removeCronJob>][] = [
+    ["edit", (c, jobId) => adminHandlers.editCronJob(c, { jobId, prompt: "changed" })],
+    ["pause", (c, jobId) => adminHandlers.pauseCronJob(c, { jobId })],
+    ["resume", (c, jobId) => adminHandlers.resumeCronJob(c, { jobId })],
+    ["remove", (c, jobId) => adminHandlers.removeCronJob(c, { jobId })],
+  ];
+  /** Rewrites a job's id so two jobs can share an 8-character prefix. */
+  const withId = async (channel: string, id: string) => {
+    const made = await job(channel, `job ${id}`);
+    await db.run("UPDATE cron_jobs SET id = ? WHERE id = ?", [id, made.id]);
+    return id;
+  };
+
+  for (const [name, run] of tools) {
+    test(`under on ${name} treats another boundary's job as missing, by full id and by prefix`, async () => {
+      process.env.SLAUDE_MEMORY_BOUNDARIES = "on";
+      const hidden = await job("C0OTHERCHA", "beta job");
+      const before = await CronJobs.findById(hidden.id);
+      for (const id of [hidden.id, hidden.id.slice(0, 8)]) {
+        const res = await run(ctx("C0ONCHANNE"), id);
+        expect(res.isError).toBe(true);
+        expect(res.content[0]!.text).toBe(`Job \`${id}\` not found.`);
+      }
+      expect(await CronJobs.findById(hidden.id)).toEqual(before);
+    });
+
+    test(`under on ${name} works on this boundary's job`, async () => {
+      process.env.SLAUDE_MEMORY_BOUNDARIES = "on";
+      const mine = await job("C0ONCHANNE", "alpha job");
+      expect((await run(ctx("C0ONCHANNE"), mine.id.slice(0, 8))).isError).toBeUndefined();
+    });
+  }
+
+  test("under on a turn whose place is unknown can act on no job", async () => {
+    process.env.SLAUDE_MEMORY_BOUNDARIES = "on";
+    const mine = await job("C0ONCHANNE", "alpha job");
+    expect((await adminHandlers.removeCronJob(ctx("C0UNSEEN"), { jobId: mine.id })).isError).toBe(true);
+    expect((await CronJobs.findById(mine.id))!.active).toBe(1);
+  });
+
+  test("under on a prefix shared with a hidden job resolves to the visible one", async () => {
+    process.env.SLAUDE_MEMORY_BOUNDARIES = "on";
+    const mine = await withId("C0ONCHANNE", "abcdef12-0000-0000-0000-000000000001");
+    const hidden = await withId("C0OTHERCHA", "abcdef12-0000-0000-0000-000000000002");
+    expect((await adminHandlers.removeCronJob(ctx("C0ONCHANNE"), { jobId: "abcdef12" })).isError).toBeUndefined();
+    expect((await CronJobs.findById(mine))!.active).toBe(0);
+    expect((await CronJobs.findById(hidden))!.active).toBe(1);
+  });
+
+  test("a prefix shared by two visible jobs is refused as ambiguous", async () => {
+    process.env.SLAUDE_MEMORY_BOUNDARIES = "on";
+    await withId("C0ONCHANNE", "abcdef12-0000-0000-0000-000000000001");
+    await withId("C0ONCHANNE", "abcdef12-0000-0000-0000-000000000002");
+    const res = await adminHandlers.removeCronJob(ctx("C0ONCHANNE"), { jobId: "abcdef12" });
+    expect(res.isError).toBe(true);
+    expect(res.content[0]!.text).toContain("matches multiple jobs");
+    expect(await CronJobs.listActive()).toHaveLength(2);
+  });
+
+  test("a removed job is not found again, since the list no longer shows it", async () => {
+    const mine = await job("C0ONCHANNE", "alpha job");
+    await CronJobs.deactivate(mine.id);
+    const res = await adminHandlers.resumeCronJob(ctx("C0ONCHANNE"), { jobId: mine.id });
+    expect(res.content[0]!.text).toBe(`Job \`${mine.id}\` not found.`);
+  });
+
+  for (const mode of ["off", "shadow"]) {
+    test(`mode ${mode}: any listed job can be removed, as before`, async () => {
+      process.env.SLAUDE_MEMORY_BOUNDARIES = mode;
+      const other = await job("C0OTHERCHA", "beta job");
+      expect((await adminHandlers.removeCronJob(ctx("C0ONCHANNE"), { jobId: other.id.slice(0, 8) })).isError).toBeUndefined();
+    });
+  }
+});
