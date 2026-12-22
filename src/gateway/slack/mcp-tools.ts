@@ -604,14 +604,24 @@ function cronJobLine(j: CronJobs.CronJob): string {
   return `• \`${j.id.slice(0, 8)}\` \`${j.cronExpr}\` [${flags}] → ${j.prompt} (next: ${new Date(j.nextRunAt).toISOString()})`;
 }
 
-async function findCronJob(jobId: string): Promise<CronJobs.CronJob | ToolResult> {
-  try {
-    const job = await CronJobs.findByPrefix(jobId);
-    if (!job) return err(`Job \`${jobId}\` not found.`);
-    return job;
-  } catch (e: any) {
-    return err(e.message);
+/** The jobs this turn may see, and so act on: the one rule for list_cron_jobs and for every tool that takes a job id.
+ *  Memory places on (rc.47): only the active jobs stored with this turn's boundary; a turn whose boundary is unknown
+ *  sees none. Otherwise every active job. */
+async function visibleCronJobs(ctx: SlackContext): Promise<{ jobs: CronJobs.CronJob[]; here: boolean }> {
+  if (!env.memory.placesOn(ctx.personaId)) return { jobs: await CronJobs.listActive(), here: false };
+  const ref = await placeFor({ agentId: await backgroundAgentId(ctx.personaId ?? "default"), teamId: ctx.teamId ?? null, channel: ctx.channel, ...(ctx.threadTs ? { threadTs: ctx.threadTs } : {}), personaId: ctx.personaId && ctx.personaId !== "default" ? ctx.personaId : null });
+  return { jobs: ref.kind === "place" ? await CronJobs.listActiveInBoundary(ref.boundaryId) : [], here: true };
+}
+
+/** A job by full id or 8-character prefix, matched among the visible jobs only: a hidden job reads exactly like a
+ *  missing one, and never makes a prefix ambiguous. */
+async function findCronJob(ctx: SlackContext, jobId: string): Promise<CronJobs.CronJob | ToolResult> {
+  const { jobs } = await visibleCronJobs(ctx);
+  const matches = jobs.filter((j) => (jobId.length === 8 ? j.id.startsWith(jobId.toLowerCase()) : j.id === jobId));
+  if (matches.length > 1) {
+    return err(`Prefix \`${jobId}\` matches multiple jobs: ${matches.map((j) => j.id).join(", ")}. Provide full ID.`);
   }
+  return matches[0] ?? err(`Job \`${jobId}\` not found.`);
 }
 
 /** Cron / ingest handlers — exposed as MCP tools so the agent can manage
@@ -621,17 +631,10 @@ export const adminHandlers = {
     if (!(await isManagerOrApprover(ctx.personaId, ctx.userId, ctx.channel, ctx.teamId))) {
       return err("Only manager or approver can list cron jobs.");
     }
-    // Memory places on (rc.47): only the jobs stored with this turn's boundary. A turn whose boundary is unknown sees none.
-    if (env.memory.placesOn(ctx.personaId)) {
-      const ref = await placeFor({ agentId: await backgroundAgentId(ctx.personaId ?? "default"), teamId: ctx.teamId ?? null, channel: ctx.channel, ...(ctx.threadTs ? { threadTs: ctx.threadTs } : {}), personaId: ctx.personaId && ctx.personaId !== "default" ? ctx.personaId : null });
-      const here = ref.kind === "place" ? await CronJobs.listActiveInBoundary(ref.boundaryId) : [];
-      if (!here.length) return ok("No active cron jobs here.");
-      return ok("*Active cron jobs here*\n" + here.map(cronJobLine).join("\n"));
-    }
-    const jobs = await CronJobs.listActive();
-    if (!jobs.length) return ok("No active cron jobs.");
-    const lines = jobs.map(cronJobLine);
-    return ok("*Active cron jobs*\n" + lines.join("\n"));
+    const { jobs, here } = await visibleCronJobs(ctx);
+    if (!jobs.length) return ok(here ? "No active cron jobs here." : "No active cron jobs.");
+    const title = here ? "*Active cron jobs here*" : "*Active cron jobs*";
+    return ok(title + "\n" + jobs.map(cronJobLine).join("\n"));
   },
 
   async addCronJob(
@@ -677,7 +680,7 @@ export const adminHandlers = {
     if (!(await isManagerOrApprover(ctx.personaId, ctx.userId, ctx.channel, ctx.teamId))) {
       return err("Only manager or approver can edit cron jobs.");
     }
-    const job = await findCronJob(jobId);
+    const job = await findCronJob(ctx, jobId);
     if ("content" in job) return job;
     if (cronExpr === undefined && prompt === undefined && target === undefined && whenActive === undefined) {
       return err("No cron fields provided to edit.");
@@ -699,7 +702,7 @@ export const adminHandlers = {
     if (!(await isManagerOrApprover(ctx.personaId, ctx.userId, ctx.channel, ctx.teamId))) {
       return err("Only manager or approver can pause cron jobs.");
     }
-    const job = await findCronJob(jobId);
+    const job = await findCronJob(ctx, jobId);
     if ("content" in job) return job;
     await CronJobs.pause(job.id);
     return ok(`Cron job \`${job.id.slice(0, 8)}\` paused.`);
@@ -709,7 +712,7 @@ export const adminHandlers = {
     if (!(await isManagerOrApprover(ctx.personaId, ctx.userId, ctx.channel, ctx.teamId))) {
       return err("Only manager or approver can resume cron jobs.");
     }
-    const job = await findCronJob(jobId);
+    const job = await findCronJob(ctx, jobId);
     if ("content" in job) return job;
     let nextRun: number;
     try {
@@ -721,11 +724,11 @@ export const adminHandlers = {
     return ok(`Cron job \`${job.id.slice(0, 8)}\` resumed. Next run: ${new Date(nextRun).toISOString()}`);
   },
 
-  async removeCronJob(_ctx: SlackContext, { jobId }: { jobId: string }): Promise<ToolResult> {
-    if (!(await isManagerOrApprover(_ctx.personaId, _ctx.userId, _ctx.channel, _ctx.teamId))) {
+  async removeCronJob(ctx: SlackContext, { jobId }: { jobId: string }): Promise<ToolResult> {
+    if (!(await isManagerOrApprover(ctx.personaId, ctx.userId, ctx.channel, ctx.teamId))) {
       return err("Only manager or approver can remove cron jobs.");
     }
-    const job = await findCronJob(jobId);
+    const job = await findCronJob(ctx, jobId);
     if ("content" in job) return job;
     await CronJobs.deactivate(job.id);
     return ok(`Cron job \`${job.id.slice(0, 8)}\` deactivated.`);
