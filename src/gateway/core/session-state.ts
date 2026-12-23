@@ -1,7 +1,8 @@
 /**
  * What the current session is: one read-only builder for the `session_state`
- * tool and the `/session` command. It writes nothing, asks Slack nothing, and a
- * value it cannot resolve reads "unknown" rather than failing the call.
+ * tool and the `/session` command. It writes nothing, and a value it cannot
+ * resolve reads "unknown" rather than failing the call. The builder asks Slack
+ * nothing; only the `/session` rendering looks up names, to show in place of ids.
  */
 import { deniedAt, roleAt, sameAt, someSameAt } from "../../access/wired";
 import { loadGrants } from "../../access/role";
@@ -17,6 +18,7 @@ import { effectiveMandateIn, personaMandateText } from "../../soul/persona-manda
 import { proactiveFor } from "../../soul/proactive";
 import { threadsModeFor } from "../../soul/threads-mode";
 import { engageFor } from "../engage/setting";
+import type { NameContext, SlackNames } from "../panel/slack-names";
 import { isChannelSessionKey } from "./channel-session";
 
 export interface SessionStateInput {
@@ -223,7 +225,7 @@ export async function buildSessionState(i: SessionStateInput, deps: SessionState
 }
 
 /** The state as labelled lines. Every reader gets every field: what to repeat is the agent's call. */
-export function formatSessionState(s: SessionState): string {
+export function formatSessionState(s: SessionState, channelLabel?: string): string {
   return [
     "agent:",
     `  persona: ${s.agent.persona}${s.agent.name ? ` (${s.agent.name})` : ""}`,
@@ -234,7 +236,7 @@ export function formatSessionState(s: SessionState): string {
     "session:",
     `  kind: ${s.session.kind}`,
     `  session id: ${s.session.id ?? "none yet"}`,
-    `  channel: ${s.session.channelId} (${s.session.channelType})`,
+    `  channel: ${channelLabel ? `${channelLabel} (${s.session.channelId})` : s.session.channelId} (${s.session.channelType})`,
     `  thread_ts: ${s.session.threadTs ?? "none"}`,
     `  trust: ${s.session.trust}`,
     `  memory place: ${s.session.memoryPlace}`,
@@ -252,4 +254,67 @@ export function formatSessionState(s: SessionState): string {
     `  threads: ${s.channel.threads}`,
     `  mandate: ${s.channel.mandate}`,
   ].join("\n");
+}
+
+/** Names to show beside ids in the `/session` block. */
+export interface SessionStateNames {
+  users: ReadonlyMap<string, string>;
+  channel?: string;
+}
+
+const MENTION = /<@([A-Z0-9]+)(?:\|[^>]*)?>/g;
+/** Most people looked up for one answer (each is a cached Slack call). */
+const MAX_NAMES = 25;
+/** Slack cuts a message's text past 40,000 characters, which would lose the closing fence. */
+const MAX_BLOCK_BODY = 39_000;
+
+/**
+ * The names behind the ids in a state, within one overall deadline. What has not
+ * answered by then (or failed) is left out; the lookup goes on and fills the cache.
+ */
+export async function resolveSessionNames(
+  s: SessionState,
+  names: Pick<SlackNames, "userName" | "channelLabel">,
+  ctx: NameContext,
+  deadlineMs: number,
+): Promise<SessionStateNames> {
+  const users = new Map<string, string>();
+  let channel: string | undefined;
+  const ids = [...new Set(Array.from(formatSessionState(s).matchAll(MENTION), (m) => m[1]!))].slice(0, MAX_NAMES);
+  const lookups = [
+    ...ids.map(async (id) => {
+      const name = await names.userName(id, ctx).catch(() => null);
+      if (name) users.set(id, name);
+    }),
+    (async () => {
+      const label = await names.channelLabel(s.session.channelId, ctx).catch(() => null);
+      // A bare "DM" says nothing the channel type does not.
+      if (label && label !== "DM") channel = label;
+    })(),
+  ];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([Promise.all(lookups), new Promise<void>((r) => (timer = setTimeout(r, deadlineMs)))]);
+  clearTimeout(timer);
+  return { users: new Map(users), ...(channel ? { channel } : {}) };
+}
+
+/**
+ * The same lines in a Slack code block, for a person. Slack renders no mention
+ * there, so each reads `Display Name (U…)`, or the bare id without a name.
+ */
+export function formatSessionStateBlock(s: SessionState, names: SessionStateNames): string {
+  const oneLine = (v: string) => v.replace(/\s+/g, " ");
+  let body = formatSessionState(s, names.channel && oneLine(names.channel))
+    .replace(MENTION, (_, id: string) => {
+      const name = names.users.get(id);
+      return name ? `${oneLine(name)} (${id})` : id;
+    })
+    // No value may close the fence early.
+    .replace(/`{3,}/g, (run) => "'".repeat(run.length))
+    // Slack's control characters, so a name cannot ping or link; they render as typed.
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+  if (body.length > MAX_BLOCK_BODY) body = `${body.slice(0, MAX_BLOCK_BODY)}\n(cut)`;
+  return `\`\`\`\n${body}\n\`\`\``;
 }

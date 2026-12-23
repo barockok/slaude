@@ -5,6 +5,7 @@ import type { Surface } from "../../../src/gateway/core/surface";
 import {
   buildSessionState,
   formatSessionState,
+  formatSessionStateBlock,
   type SessionStateDeps,
   type SessionStateInput,
 } from "../../../src/gateway/core/session-state";
@@ -225,6 +226,17 @@ describe("session_state tool", () => {
     expect(r.content[0]!.text).toContain("manager: <@U0MGR>");
     expect(r.content[0]!.text).toContain("speaker: <@U0MGR> (manager)");
     expect(r.content[0]!.text).toContain("agent id:");
+  });
+
+  it("the /session block cannot be closed or made to ping by a value", async () => {
+    const s = await state({ userId: "U0MGR" });
+    const block = formatSessionStateBlock(s, { users: new Map([["U0MGR", "```<!channel>\nJane & co"]]), channel: "#a````b" });
+    expect(block.match(/```/g)).toHaveLength(2);
+    expect(block).toContain("speaker: '''&lt;!channel&gt; Jane &amp; co (U0MGR) (manager)");
+    expect(block).toContain("channel: #a''''b (");
+    const long = formatSessionStateBlock({ ...s, oneOnOne: "x".repeat(50_000) }, { users: new Map() });
+    expect(long.length).toBeLessThan(40_000);
+    expect(long.endsWith("\n(cut)\n```")).toBe(true);
   });
 
   it("a builder that throws is a tool error", async () => {

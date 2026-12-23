@@ -39,10 +39,61 @@ describe("/session", () => {
     expect(g.posts).toHaveLength(0);
     expect(g.sends).toHaveLength(0);
     expect(await db.query("SELECT id FROM sessions")).toHaveLength(0);
-    expect(text).toContain("manager: <@U0MGR>");
-    expect(text).toContain("speaker: <@U0MEMBER> (member)");
+    expect(text.startsWith("```\nagent:\n")).toBe(true);
+    expect(text.endsWith("\n```")).toBe(true);
+    expect(text).not.toContain("<@");
+    expect(text).toContain("manager: U0MGR");
+    expect(text).toContain("speaker: U0MEMBER (member)");
     expect(text).toContain("trust: trusted");
     expect(text).toContain("(channel)");
+  });
+
+  const named = (userInfo: (a: { user: string }) => Promise<unknown>) =>
+    makeGw({
+      gateway: {
+        lookupClientFactory: () => ({
+          conversations: { info: async () => ({ channel: { name: "team-room" } }) },
+          users: { info: userInfo },
+        }),
+      },
+    });
+
+  describe("names beside ids", () => {
+    const SAVED = process.env.SLACK_BOT_TOKEN;
+    beforeEach(() => {
+      process.env.SLACK_BOT_TOKEN = "test-bot-token";
+    });
+    afterEach(() => {
+      if (SAVED === undefined) delete process.env.SLACK_BOT_TOKEN;
+      else process.env.SLACK_BOT_TOKEN = SAVED;
+    });
+
+    it("renders people as name (id) and the channel as #name (id)", async () => {
+      const g = named(async ({ user }) => ({ user: { real_name: `Person ${user}` } }));
+      const text = await run(g, "U0MEMBER");
+      expect(text).toContain("manager: Person U0MGR (U0MGR)");
+      expect(text).toContain("speaker: Person U0MEMBER (U0MEMBER) (member)");
+      expect(text).toContain("channel: #team-room (C0TEAM)");
+    });
+
+    it("falls back to the id when a lookup fails", async () => {
+      const g = named(async ({ user }) => {
+        if (user === "U0MGR") throw new Error("user_not_found");
+        return { user: { real_name: "Jane Doe" } };
+      });
+      const text = await run(g, "U0MEMBER");
+      expect(text).toContain("manager: U0MGR\n");
+      expect(text).toContain("speaker: Jane Doe (U0MEMBER) (member)");
+    });
+
+    it("does not wait for a slow lookup", async () => {
+      const g = named(() => new Promise((r) => setTimeout(() => r({ user: { real_name: "Late" } }), 3_000)));
+      const started = Date.now();
+      await g.emit("message", as(g, "U0MEMBER", `<@${BOT}> /session`, nextTs()));
+      for (let i = 0; i < 100 && !g.ephemerals.length; i++) await tick();
+      expect(String(g.ephemerals.at(-1)?.text ?? "")).toContain("speaker: U0MEMBER (member)");
+      expect(Date.now() - started).toBeLessThan(2_000);
+    }, 10_000);
   });
 
   it("gives a member every field, ids included", async () => {
@@ -145,7 +196,7 @@ describe("channel type of an app_mention", () => {
     expect(await mention(info, "/session")).toContain(`channel: C0TEAM (${shown})`);
   });
 
-  it("a message event tells the type, so a following app_mention asks Slack nothing", async () => {
+  it("a message event tells the type, so a following app_mention needs no lookup for it", async () => {
     let asked = 0;
     const info = async () => { asked++; throw new Error("not expected"); };
     const g = makeGw({ gateway: { lookupClientFactory: () => ({ conversations: { info }, users: { info: async () => ({}) } }) } });
@@ -157,7 +208,8 @@ describe("channel type of an app_mention", () => {
     await g.emit("app_mention", { ...m, event: { ...event, type: "app_mention" } });
     await tick();
     expect(String(g.ephemerals.at(-1)?.text ?? "")).toContain("channel: C0TEAM (private)");
-    expect(asked).toBe(0);
+    // The one call is /session asking for the channel's name; the type needed none.
+    expect(asked).toBe(1);
   });
 
   it("a failed lookup reads unknown", async () => {
