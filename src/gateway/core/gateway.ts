@@ -621,6 +621,9 @@ export function cronDispatchMeta(job: CronJobs.CronJob, threadTs: string, eventT
 
 const HEARTBEAT_NOW_WHERE = "`/heartbeat now` runs a channel's wake. It works at the root of a channel where this agent's Proactive is on: mention me there, not in a thread or a DM.";
 
+/** Longest a turn waits to learn its channel's type; the lookup goes on and fills the cache. */
+const CHANNEL_TYPE_DEADLINE_MS = 500;
+
 /** Sends privately whatever SLAUDE_PRIVATE_NOTICES says: it has no public fallback to roll back to. */
 const alwaysPrivate = makePrivateSender({ enabled: () => true });
 
@@ -958,6 +961,21 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       }
     }
     return lookupClients.forToken(token);
+  };
+  // Channel, user and workspace names for display in the console and the
+  // portal, and a channel's type for a turn whose event carried none, looked
+  // up through the bot of the row's app (or the persona's latest app),
+  // cached. One instance, one cache.
+  const slackNames = createSlackNames({ clientFor: panelNameClient });
+  /**
+   * The turn's `channel_type`: the event's own, else (an app_mention carries
+   * none) a DM by its id, else the cached channel lookup under a short
+   * deadline. Undefined when none of them says.
+   */
+  const channelTypeFor = async (channelType: string, channelId: string, ctx: NameContext): Promise<string | undefined> => {
+    if (channelType) return channelType;
+    if (channelId.startsWith("D")) return "im";
+    return (await slackNames.channelKind(channelId, ctx, CHANNEL_TYPE_DEADLINE_MS).catch(() => null)) ?? undefined;
   };
   const appPersonaOf = (args: any): string | undefined => {
     const id: unknown = args?.context?.personaId;
@@ -3525,7 +3543,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
           threadTs,
           teamId,
           apiAppId: app.apiAppId,
-          channelType,
+          channelType: await channelTypeFor(channelType, channelId, { persona: dispatch?.personaId, appId: app.apiAppId, teamId }),
           userId,
           origin: "slack",
           channelRoot: dispatch?.channelSession === true,
@@ -4417,7 +4435,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     const proactiveBlock = suppress
       ? Promise.resolve({ text: "", hasReply: false })
       : turnProactiveBlock({ channel: channelId, threadTs, eventTs, personaId: dispatch?.personaId, firstTurn: !session.claude_started });
-    const [userName, files, memoryContext, proactive, builtHead] = await Promise.all([
+    const [userName, files, memoryContext, proactive, builtHead, turnChannelType] = await Promise.all([
       resolveUserName(client, userId),
       attachToken ? downloadInboundFiles({ files: inboundFiles, botToken: attachToken, workingDir: session.working_dir, inboundTs: eventTs }) : Promise.resolve([]),
       // A suppressed message is recorded only; no turn runs, so no context.
@@ -4429,6 +4447,8 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       wantHead
         ? proactiveBlock.then((p) => (p.hasReply ? "" : threadHeadBlock({ args, client, channel: channelId, threadTs, eventTs, teamId, personaId: dispatch?.personaId })))
         : "",
+      // A recording runs no turn, so nothing reads its type.
+      suppress ? undefined : channelTypeFor(channelType, channelId, { persona: dispatch?.personaId, appId: app.apiAppId, teamId }),
     ]);
     let threadHead = "";
     let headClaim: number | null = null;
@@ -4541,8 +4561,8 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         existing.ctx.botToken = context?.botToken;
         existing.ctx.apiAppId = app.apiAppId;
         existing.ctx.personaId = dispatch?.personaId;
-        // An app_mention event carries no channel_type: keep what an earlier message told.
-        if (channelType) existing.ctx.channelType = channelType;
+        // A failed lookup keeps what an earlier message told.
+        if (turnChannelType) existing.ctx.channelType = turnChannelType;
         existing.ctx.client = outClientForPersona(dispatch?.personaId, appOf(existing.ctx));
         existing.ctx.reloadSession = (prompt?) => reloadSession(session.id, prompt);
         existing.spoke = false;
@@ -4579,7 +4599,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
           botToken: context?.botToken,
           personaId: dispatch?.personaId,
           origin: "slack",
-          ...(channelType ? { channelType } : {}),
+          ...(turnChannelType ? { channelType: turnChannelType } : {}),
           ...(dispatch?.channelSession ? { postTarget: "channel" as const } : {}),
         };
         ctx.requestApproval = (req) =>
@@ -4645,7 +4665,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
             personaId: dispatch?.personaId,
             apiAppId: app.apiAppId,
             origin: "slack",
-            ...(channelType ? { channelType } : {}),
+            ...(turnChannelType ? { channelType: turnChannelType } : {}),
             suppress,
             ...(implicit ? { implicit: true } : {}),
             ...(dispatch?.channelSession ? { postTarget: "channel" as const, channelSession: true } : {}),
@@ -5521,6 +5541,8 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
   // should answer.
   t.event("message", async (args: any) => {
     const e: any = args.event;
+    // Before any drop: an app_mention of the same channel carries no channel_type.
+    if (e?.channel && e.channel_type) slackNames.noteChannelKind(e.channel, e.channel_type);
     if (e?.subtype === "message_deleted" || e?.subtype === "message_changed") noteLogEdit(args, e);
     // Drop only self bot-echoes (any registered app's bot); other bots flow through.
     if (await isSelfBotEcho(args, e)) {
@@ -6018,10 +6040,6 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
   // The end-user portal is its own mount with its own guard: an ordinary user
   // never reaches an operator route, and the panel's guard is not relaxed.
   // createPortalApi returns null for every request while SLAUDE_PORTAL is off.
-  // Channel, user and workspace names for display in the console and the
-  // portal, looked up through the bot of the row's app (or the persona's
-  // latest app), cached. One instance, one cache.
-  const slackNames = createSlackNames({ clientFor: panelNameClient });
   const portalApi = createPortalApi({ names: slackNames });
   // Reuses whichever pub/sub this gateway already holds; with none (mono, no
   // Redis) the reload is local-only, which is all there is to notify.

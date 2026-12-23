@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { db } from "../../../src/db/schema";
+import { AgentManager } from "../../../src/agent/manager";
 import { parseSlashCommand } from "../../../src/gateway/slack/commands";
 import { writeSoulFixture, WORLD } from "../../../src/gateway/sim/soul-fixture";
 import { BOT, makeGw, nextTs, threadMsg, tick, type Gw } from "./private-harness";
@@ -96,4 +97,78 @@ describe("/session", () => {
     expect(text).toContain("speaker: <@U0APP> (approver)");
     expect(text).toContain("(channel)");
   });
+});
+
+/** An app_mention carries no channel_type: it is asked of Slack, through the cached lookup. */
+describe("channel type of an app_mention", () => {
+  const SAVED = process.env.SLACK_BOT_TOKEN;
+  beforeEach(async () => {
+    process.env.SLACK_BOT_TOKEN = "test-bot-token";
+    await db.run("DELETE FROM sessions");
+    await db.run("DELETE FROM seen_events");
+    writeSoulFixture(WORLD);
+  });
+  afterEach(() => {
+    if (SAVED === undefined) delete process.env.SLACK_BOT_TOKEN;
+    else process.env.SLACK_BOT_TOKEN = SAVED;
+  });
+
+  /** The /session answer and the live turn's tool text for one mention, against a `conversations.info` stub. */
+  async function mention(info: () => Promise<unknown>, text: string) {
+    let resolver: ((id: string) => Promise<Record<string, any> | undefined>) | undefined;
+    const proto = Object.getPrototypeOf(new AgentManager());
+    const original = proto.setMcpResolver;
+    proto.setMcpResolver = function (this: unknown, fn: any) { resolver = fn; return original.call(this, fn); };
+    let g: Gw;
+    try {
+      g = makeGw({ gateway: { lookupClientFactory: () => ({ conversations: { info }, users: { info: async () => ({}) } }) } });
+    } finally {
+      proto.setMcpResolver = original;
+    }
+    const m = as(g, WORLD.manager, `<@${BOT}> ${text}`, nextTs());
+    const { channel_type: _none, ...event } = m.event;
+    await g.emit("app_mention", { ...m, event: { ...event, type: "app_mention" } });
+    for (let i = 0; i < 100 && (text === "/session" ? !g.ephemerals.length : !g.sends.length); i++) await tick();
+    if (text === "/session") return String(g.ephemerals.at(-1)?.text ?? "");
+    const servers = await resolver!(g.sends.at(-1)!.id);
+    const r = await servers!.slaude_surface.instance._registeredTools.session_state.handler({}, {});
+    return String(r.content[0].text);
+  }
+
+  it.each([
+    ["a public channel", { is_private: false }, "channel"],
+    ["a private channel", { is_private: true }, "private"],
+    ["a group DM", { is_private: true, is_mpim: true }, "mpim"],
+  ])("%s", async (_what, channel, shown) => {
+    const info = async () => ({ ok: true, channel });
+    expect(await mention(info, "hello")).toContain(`channel: C0TEAM (${shown})`);
+    expect(await mention(info, "/session")).toContain(`channel: C0TEAM (${shown})`);
+  });
+
+  it("a message event tells the type, so a following app_mention asks Slack nothing", async () => {
+    let asked = 0;
+    const info = async () => { asked++; throw new Error("not expected"); };
+    const g = makeGw({ gateway: { lookupClientFactory: () => ({ conversations: { info }, users: { info: async () => ({}) } }) } });
+    // Not addressed to the agent: dropped, but its channel_type is kept.
+    const chatter = as(g, "U0MEMBER", "lunch?", nextTs());
+    await g.emit("message", { ...chatter, event: { ...chatter.event, channel_type: "group" } });
+    const m = as(g, WORLD.manager, `<@${BOT}> /session`, nextTs());
+    const { channel_type: _none, ...event } = m.event;
+    await g.emit("app_mention", { ...m, event: { ...event, type: "app_mention" } });
+    await tick();
+    expect(String(g.ephemerals.at(-1)?.text ?? "")).toContain("channel: C0TEAM (private)");
+    expect(asked).toBe(0);
+  });
+
+  it("a failed lookup reads unknown", async () => {
+    const info = async () => { throw new Error("missing_scope"); };
+    expect(await mention(info, "hello")).toContain("channel: C0TEAM (unknown)");
+  });
+
+  it("a lookup slower than the deadline does not hold the turn", async () => {
+    const started = Date.now();
+    const info = () => new Promise((r) => setTimeout(() => r({ channel: { is_private: true } }), 3_000));
+    expect(await mention(info, "/session")).toContain("channel: C0TEAM (unknown)");
+    expect(Date.now() - started).toBeLessThan(2_000);
+  }, 10_000);
 });

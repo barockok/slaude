@@ -5,7 +5,8 @@
  *  - a channel id → `#name` through `conversations.info`;
  *  - a DM → `DM with <name>` when its user resolves through `users.info`,
  *    else `DM`;
- *  - a user id → the person's display name.
+ *  - a user id → the person's display name;
+ *  - a channel id → its `channel_type`, for a turn whose event carried none.
  *
  * Each lookup asks the Slack client of the app (or persona) the row belongs
  * to, since a channel is only visible to an app that is in it. The gateway
@@ -41,7 +42,14 @@ export interface NameContext {
   teamId?: string | null;
 }
 
+/** Slack's event `channel_type` values. */
+export type ChannelKind = "channel" | "group" | "im" | "mpim";
+
 export interface SlackNames {
+  /** An inbound event's own `channel_type`, kept for that channel so a later turn needs no lookup. */
+  noteChannelKind(channelId: string, channelType: string): void;
+  /** The conversation's `channel_type` (`conversations.info`), or null when unknown within `deadlineMs`. */
+  channelKind(channelId: string, ctx?: NameContext, deadlineMs?: number): Promise<ChannelKind | null>;
   /** `#name`, `DM with Jane Doe`, `DM`, or null when unknown. */
   channelLabel(channelId: string, ctx?: NameContext): Promise<string | null>;
   /** A person's display name, or null. */
@@ -170,7 +178,7 @@ export function createSlackNames(opts: SlackNamesOptions): SlackNames {
    * app only). Past the deadline the caller gets `onDeadline`; the load keeps
    * going (bounded by `background`) and fills the cache.
    */
-  function cached(hitKey: string, missKey: string, onDeadline: string | null, load: () => Promise<Loaded>): Promise<string | null> {
+  function cached(hitKey: string, missKey: string, onDeadline: string | null, load: () => Promise<Loaded>, waitMs = deadline): Promise<string | null> {
     const hit = fresh(hitKey);
     if (hit) return Promise.resolve(hit.value);
     const miss = fresh(missKey);
@@ -186,7 +194,7 @@ export function createSlackNames(opts: SlackNamesOptions): SlackNames {
         .finally(() => inflight.delete(missKey));
       inflight.set(missKey, p);
     }
-    return within(p, deadline, onDeadline).then((v) => v ?? onDeadline);
+    return within(p, waitMs, onDeadline).then((v) => v ?? onDeadline);
   }
 
   async function client(ctx: NameContext): Promise<SlackNameClient> {
@@ -236,6 +244,29 @@ export function createSlackNames(opts: SlackNamesOptions): SlackNames {
     return cached(`u:${userId}`, `u:${appKey(ctx)}:${userId}`, null, () => settle(() => loadUser(userId, ctx)));
   }
 
+  function noteChannelKind(channelId: string, channelType: string): void {
+    if (!CHANNEL_RE.test(channelId)) return;
+    if (channelType === "channel" || channelType === "group" || channelType === "im" || channelType === "mpim") remember(`k:${channelId}`, channelType);
+  }
+
+  function channelKind(channelId: string, ctx: NameContext = {}, deadlineMs = deadline): Promise<ChannelKind | null> {
+    if (!CHANNEL_RE.test(channelId)) return Promise.resolve(null);
+    return cached(
+      `k:${channelId}`,
+      `k:${appKey(ctx)}:${channelId}`,
+      null,
+      () =>
+        settle(async () => {
+          const c = await client(ctx);
+          const ch = obj(obj(await call(c, () => c.conversations.info({ channel: channelId })))?.channel);
+          if (!ch) return null;
+          // A group DM is also `is_private`, so it is asked first.
+          return ch.is_im === true ? "im" : ch.is_mpim === true ? "mpim" : ch.is_private === true ? "group" : "channel";
+        }),
+      deadlineMs,
+    ) as Promise<ChannelKind | null>;
+  }
+
   function channelLabel(channelId: string, ctx: NameContext = {}): Promise<string | null> {
     if (!CHANNEL_RE.test(channelId)) return Promise.resolve(null);
     const dm = channelId.startsWith("D");
@@ -271,7 +302,7 @@ export function createSlackNames(opts: SlackNamesOptions): SlackNames {
     );
   }
 
-  return { channelLabel, userName, teamName };
+  return { noteChannelKind, channelKind, channelLabel, userName, teamName };
 }
 
 /** Labels for many channels at once (each cached); the map holds only resolved ids. */
