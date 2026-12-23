@@ -483,7 +483,7 @@ All commands below work inside a thread (they resolve `channel` + `thread_ts` fr
 | `/abort` `/stop` `/cancel` | Cancel the current model turn | Anyone in the thread | Calls `AbortController.abort()` — stream ends with `aborted` |
 | `/1on1` `/1on1 lock` `/1on1 off` | 1on1 private lock (see section 3.1) | Anyone (initial lock) / manager enforces | Writes `one_on_one_locks` |
 | `/mention-only` `/mention-only off` | Mention-only toggle (see section 3.2) | Anyone in the thread | Writes `mention_only_threads` |
-| `/session` | Show this session: manager, backup manager, approvers here, your role, 1on1 state, trust and channel settings. Replies privately | Anyone the agent admits; internal ids (agent, session, memory place) only for a manager, backup manager or approver | Read-only |
+| `/session` | Show this session: agent and session ids, manager, backup manager, approvers here, your role and whether you can approve, 1on1 state, trust and channel settings. Replies privately | Anyone the agent admits | Read-only |
 | `/help` `/h` `/?` | Show help table + mode list | Anyone | None |
 | `/ingest` | Manually trigger KB ingest (`raw/` → wiki → brain sync) | Manager / approver only | Background job; reacts with `hourglass` |
 | `/mcp` `/mcp connect <server>` `/mcp disconnect <server>` | List / connect / disconnect OAuth MCP servers | Status: anyone; connect/disconnect: `/1on1` → initiator, else manager/backup | Writes per-user OAuth config |
