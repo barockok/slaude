@@ -287,7 +287,8 @@ describe("upload_complete", () => {
     const rows = await db.query<{ action: string; channel_id: string | null; details: string | Record<string, unknown>; summary: string }>(
       `SELECT action, channel_id, details, summary FROM audit_events WHERE action = ? ORDER BY at, id`, ["surface.upload"],
     );
-    const row = rows.at(-1)!;
+    // This test's own row: other files leave surface.upload rows too, and their clock can sort after ours.
+    const row = rows.filter((r) => JSON.stringify(r.details).includes("r.csv")).at(-1)!;
     expect(row.channel_id).toBe("C1");
     const d = typeof row.details === "string" ? JSON.parse(row.details) : row.details; // jsonb on Postgres arrives parsed
     expect(d).toMatchObject({ size: 77, filename: "r.csv", via: "direct" });
