@@ -156,11 +156,13 @@ const exercisers: Record<string, () => Promise<void>> = {
   },
   async sessionState() {
     setSoulData(SoulDataSchema.parse({ manager: { userId: MGR }, backupManager: { userId: BAK } }));
-    for (const userId of [MGR, "U0X"]) {
-      await buildSessionState(
-        { channelId: "C0EXAMPLE", threadTs: "1.1", teamId: TEAM, userId, origin: "slack", surface: "slack" },
-        { approvers: async () => ({ ids: ["U0APPR"], anyone: false }), model: () => "m" },
-      );
+    for (const userId of [MGR, BAK, "U0X"]) {
+      for (const anyone of [false, true]) {
+        await buildSessionState(
+          { channelId: "C0EXAMPLE", threadTs: "1.1", teamId: TEAM, userId, origin: "slack", surface: "slack" },
+          { approvers: async () => ({ ids: anyone ? [] : ["U0APPR"], anyone }), model: () => "m" },
+        );
+      }
     }
   },
   async soulFields() {

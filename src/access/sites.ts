@@ -107,7 +107,9 @@ export const SITES = [
   // session_state tool and /session (src/gateway/core/session-state.ts).
   { id: "session_state.role", group: 20, kind: "role", where: "session state: the speaker's role on the persona in this channel" },
   { id: "session_state.manager_same", group: 20, kind: "same", where: "session state: a manager-role speaker is the primary manager, not the backup" },
+  { id: "session_state.backup_same", group: 20, kind: "same", where: "session state: a manager-role speaker who is not the primary manager is the backup manager" },
   { id: "session_state.approver_same", group: 20, kind: "same", where: "session state: the speaker is one of the approvers an approval card here would name" },
+  { id: "session_state.denied", group: 20, kind: "denied", where: "session state: a card that admits anyone still refuses a denied speaker" },
 ] as const;
 
 export type SiteId = (typeof SITES)[number]["id"];

@@ -1,16 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { surfaceTools } from "../../../src/gateway/core/surface-mcp";
 import type { Surface } from "../../../src/gateway/core/surface";
 import {
   buildSessionState,
   formatSessionState,
-  seesInternalIds,
   type SessionStateDeps,
   type SessionStateInput,
 } from "../../../src/gateway/core/session-state";
 import { ApprovalGate } from "../../../src/gateway/slack/approval-gate";
 import * as OneOnOne from "../../../src/db/one-on-one";
 import * as Sessions from "../../../src/db/sessions";
+import { __setGrantsReader } from "../../../src/access/role";
+import { envelopeTrust } from "../../../src/soul/per-persona";
+import { setSoulData, soulData } from "../../../src/soul/extract";
+import { paths } from "../../../src/config/home";
 import { db } from "../../../src/db/schema";
 import { writeSoulFixture, WORLD } from "../../../src/gateway/sim/soul-fixture";
 import { ensureGuardrailKeyForPg } from "../../guardrails/helpers";
@@ -50,14 +54,29 @@ describe("people", () => {
   });
 
   it.each([
-    ["U0MGR", "manager", true],
-    ["U0BACKUP", "backup manager", true],
-    ["U0APP", "approver", true],
-    ["U0MEMBER", "member", false],
-  ] as const)("%s is %s", async (userId, role, ids) => {
+    ["U0MGR", "manager", "no"],
+    ["U0BACKUP", "backup manager", "no"],
+    ["U0APP", "approver", "yes"],
+    ["U0MEMBER", "member", "no"],
+  ] as const)("%s is %s, can approve: %s", async (userId, role, can) => {
     const s = await state({ userId });
     expect(s.people.speakerRole).toBe(role);
-    expect(seesInternalIds(s)).toBe(ids);
+    expect(s.people.canApprove).toBe(can);
+  });
+
+  it("a manager can approve where the channel's card list names them, not by role alone", async () => {
+    // The global approvers do not include the managers; a channel block appends them.
+    expect((await state({ userId: "U0MGR" })).people.approvers).toBe("<@U0APP>");
+    expect((await state({ userId: "U0MGR", channelId: "C0PUB" })).people.canApprove).toBe("yes");
+  });
+
+  it("a manager grant that is neither of the soul's managers is not called backup", async () => {
+    __setGrantsReader(async () => [{ subjectKind: "user", subjectId: "U0GRANT", role: "manager", deny: false, dmOnly: false, source: "console" }]);
+    try {
+      expect((await state({ userId: "U0GRANT" })).people.speakerRole).toBe("manager (grant)");
+    } finally {
+      __setGrantsReader(null);
+    }
   });
 
   it("a user on no list, outside every listed channel, has no role", async () => {
@@ -71,6 +90,7 @@ describe("people", () => {
     expect(s.people.approvers).toContain("<@U0BACKUP>");
     expect(s.people.approvers).not.toContain("<@U0APP>");
     expect(s.people.speakerRole).toBe("member");
+    expect(s.people.canApprove).toBe("no");
     expect((await state({ channelId: "C0PUB", userId: "U0CHAN" })).people.speakerRole).toBe("approver");
   });
 
@@ -141,7 +161,7 @@ describe("session", () => {
     expect(s.channel.proactive).toBe("off");
     expect(s.channel.threads).toBeString();
     expect(s.channel.mandate).toContain("channel:C0PUB");
-    expect(formatSessionState(s, { ids: true })).not.toContain("Answer only.");
+    expect(formatSessionState(s)).not.toContain("Answer only.");
     expect((await state()).channel.mandate).toBe("global only");
     const dm = await state({ channelId: "D0DM", channelType: "im" });
     expect(dm.channel.engage).toContain("not applicable");
@@ -156,14 +176,10 @@ describe("session", () => {
     expect((await state()).session.memoryPlace).toBe("off");
   });
 
-  it("with memory places on, gives the place or why there is none, and hides a place id from a member", async () => {
+  it("with memory places on, gives the place or why there is none", async () => {
     process.env.SLAUDE_MEMORY_BOUNDARIES = "on";
     try {
-      const s = await state();
-      expect(s.session.memoryPlace).toMatch(/^(mb-[0-9a-f]+|unknown \(.+\))$/);
-      const placed = { ...s, session: { ...s.session, memoryPlace: "mb-0123456789" } };
-      expect(formatSessionState(placed, { ids: false })).not.toContain("mb-0123456789");
-      expect(formatSessionState(placed, { ids: true })).toContain("mb-0123456789");
+      expect((await state()).session.memoryPlace).toMatch(/^(mb-[0-9a-f]+|unknown \(.+\))$/);
     } finally {
       delete process.env.SLAUDE_MEMORY_BOUNDARIES;
     }
@@ -202,7 +218,7 @@ describe("session_state tool", () => {
   it("is mounted only with a builder, and returns its text for the surface", async () => {
     expect(surfaceTools(surface).map((t) => t.name)).not.toContain("session_state");
     const tool = surfaceTools(surface, {
-      sessionState: async (id) => formatSessionState(await state({ surface: id, userId: "U0MGR" }), { ids: true }),
+      sessionState: async (id) => formatSessionState(await state({ surface: id, userId: "U0MGR" })),
     }).find((t) => t.name === "session_state")!;
     const r = await tool.handler({});
     expect(r.content[0]!.text).toContain("surface: slack");
@@ -216,5 +232,85 @@ describe("session_state tool", () => {
     const r = (await tool.handler({})) as { isError?: boolean; content: { text: string }[] };
     expect(r.isError).toBe(true);
     expect(r.content[0]!.text).toContain("boom");
+  });
+});
+
+describe("describeApprovers on the approval gate", () => {
+  const req = { channel: "C0TEAM", threadTs: "1.1", summary: "", app: { teamId: "T" } };
+  const gateWith = (env: string[]) => new ApprovalGate({ action: () => {}, client: {} } as never, env, { gateBus: null });
+  /** A default persona with no structured approvers: its file, then the env list, decide. */
+  const legacy = (soulMd: string) => {
+    setSoulData({ ...soulData(), approvers: [], channelOverrides: [] });
+    writeFileSync(paths.soul, soulMd, "utf8");
+  };
+
+  it("names ids", async () => {
+    expect(await gateWith([]).describeApprovers(req)).toEqual({ ids: ["U0APP"], anyone: false, scoped: [] });
+  });
+
+  it("says anyone when nothing names an approver", async () => {
+    legacy("# SOUL\n");
+    expect(await gateWith([]).describeApprovers(req)).toEqual({ ids: [], anyone: true, scoped: [] });
+    expect((await state()).people.approvers).toContain("anyone");
+    expect((await state()).people.canApprove).toBe("yes");
+  });
+
+  it("says nobody when every named approver is denied", async () => {
+    legacy("# SOUL\n");
+    setSoulData({ ...soulData(), blockedUsers: ["U0ENV"] });
+    expect(await gateWith(["U0ENV"]).describeApprovers(req)).toEqual({ ids: [], anyone: false, scoped: [] });
+    const s = await buildSessionState(input({ userId: "U0ENV" }), { ...deps, approvers: (r) => gateWith(["U0ENV"]).describeApprovers(r) });
+    expect(s.people.approvers).toBe("nobody");
+    expect(s.people.canApprove).toBe("no");
+  });
+
+  it("lists scoped approvers apart from the catch-all ones", async () => {
+    setSoulData({
+      ...soulData(),
+      approvers: [
+        { userId: "U0ANY", scope: "anything", catchall: true },
+        { userId: "U0SQL", scope: "database migrations", catchall: false },
+      ],
+    });
+    const s = await state({ userId: "U0SQL" });
+    expect(s.people.approvers).toBe("<@U0ANY>");
+    expect(s.people.scopedApprovers).toBe("<@U0SQL> (database migrations)");
+    expect(s.people.canApprove).toBe("yes, only for a plan in their scope (database migrations)");
+    expect(formatSessionState(s)).toContain("scoped approvers (only for a plan in their area): <@U0SQL>");
+  });
+
+  it("with scoped approvers only, says there is no catch-all", async () => {
+    legacy("# SOUL\n\n## Approvers\n- <@U0SQL>: database migrations\n");
+    const s = await state();
+    expect(s.people.approvers).toContain("no catch-all");
+    expect(s.people.scopedApprovers).toBe("<@U0SQL> (database migrations)");
+  });
+
+  it("lists legacy categories as scoped", async () => {
+    legacy('# SOUL\n\n```approvers\n{"default": ["U0DEF"], "deploy": ["U0DEP"]}\n```\n');
+    expect(await gateWith([]).describeApprovers(req)).toEqual({ ids: ["U0DEF"], anyone: false, scoped: [{ id: "U0DEP", scope: "category deploy" }] });
+  });
+
+  it("someone on the env list can approve without becoming an approver by role", async () => {
+    legacy("# SOUL\n");
+    const s = await buildSessionState(input({ userId: "U0ENV" }), { ...deps, approvers: (r) => gateWith(["U0ENV"]).describeApprovers(r) });
+    expect(s.people.approvers).toBe("<@U0ENV>");
+    expect(s.people.speakerRole).toBe("member");
+    expect(s.people.canApprove).toBe("yes");
+  });
+});
+
+describe("envelopeTrust", () => {
+  it("a DM is restricted whatever its id looks like", () => {
+    expect(envelopeTrust("default", "C0TEAM", true)).toBe("restricted");
+    expect(envelopeTrust("default", "C0TEAM", false)).toBe("trusted");
+  });
+
+  it("session state takes a DM from the channel type, else from the id", async () => {
+    expect((await state({ channelId: "C0TEAM", channelType: "im" })).session.trust).toBe("restricted");
+    const uncached = await state({ channelId: "C0TEAM", channelType: undefined });
+    expect(uncached.session.trust).toBe("trusted");
+    expect(uncached.session.channelType).toBe("unknown");
+    expect((await state({ channelId: "C0OTHER", channelType: undefined })).session.trust).toBe("restricted");
   });
 });

@@ -1195,7 +1195,7 @@
     "file": "src/gateway/core/session-state.ts",
     "pattern": "backup-manager-user-id",
     "lines": [
-      "return primary || !soul?.backupManager.userId ? \"manager\" : \"backup manager\";",
+      "const backup = soul?.backupManager.userId;",
       "backupManager: soul ? mention(soul.backupManager.userId) : UNKNOWN,"
     ],
     "reason": "session_state text: names the lock owner and managers for display, or checks only that a backup manager is set; the role decisions beside it are registered sites (session_state.*)"

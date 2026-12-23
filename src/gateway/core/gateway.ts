@@ -54,7 +54,7 @@ import { makeSlackSurfaceFactory } from "../slack/surface";
 import { setOutboundApprover, type HoldRequest } from "../slack/outbound";
 import { messageToText } from "../slack/message-text";
 import { createSurfaceMcp, SURFACE_MCP_NAME } from "./surface-mcp";
-import { buildSessionState, formatSessionState, seesInternalIds, type SessionStateDeps } from "./session-state";
+import { buildSessionState, formatSessionState, type SessionStateDeps } from "./session-state";
 import { humanizeToolStatus, redactSecrets } from "./status-text";
 import * as Remote from "../../db/remote";
 import * as Envs from "../../db/environments";
@@ -1019,15 +1019,6 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     // The agent's own soul timeout, else the default persona's, else 5 minutes.
     timeoutSeconds: (persona) => approvalTimeoutFor(persona) || 300,
   });
-  // Slack's channel_type per conversation, as inbound events told it: a turn
-  // (and the /v1 tool plane) carries only the channel id. Bounded.
-  const channelTypes = new Map<string, string>();
-  const noteChannelType = (channelId: string, channelType: string): void => {
-    if (!channelType) return;
-    channelTypes.delete(channelId);
-    channelTypes.set(channelId, channelType);
-    if (channelTypes.size > 5000) channelTypes.delete(channelTypes.keys().next().value as string);
-  };
   // session_state and /session read the same builder. `describeApprovers` is
   // the approval card's own resolver.
   const sessionStateDeps: SessionStateDeps = {
@@ -1045,7 +1036,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         threadTs: ctx.threadTs || undefined,
         teamId: ctx.teamId,
         apiAppId: ctx.apiAppId,
-        channelType: channelTypes.get(ctx.channel),
+        channelType: ctx.channelType,
         // In mono a recorded message rewrites userId mid-turn; `answers` stays the person being answered.
         userId: ctx.origin === "slack" ? (ctx.answers ?? ctx.userId) : ctx.userId,
         origin: ctx.origin,
@@ -1057,7 +1048,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       },
       sessionStateDeps,
     );
-    return formatSessionState(state, { ids: true });
+    return formatSessionState(state);
   };
   // A reply an owner guardrail holds goes to the agent's approvers on the
   // ApprovalGate's card, in the session's thread; the held text goes to each
@@ -3260,7 +3251,6 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     // Read text plus blocks/attachments; bots often put the body in a card.
     const text: string = messageToText(event);
     const channelType: string = event.channel_type ?? "";
-    noteChannelType(channelId, channelType);
 
     console.log(
       `[slack-rx] type=${event.type} subtype=${event.subtype ?? "-"} ch=${channelId} ts=${eventTs} thread=${event.thread_ts ?? "-"} user=${userId} txt=${JSON.stringify(text.slice(0, 80))}`,
@@ -3543,7 +3533,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         },
         sessionStateDeps,
       );
-      await replyOnlyPrivately(formatSessionState(state, { ids: seesInternalIds(state) }));
+      await replyOnlyPrivately(formatSessionState(state));
       return;
     }
 
@@ -4292,6 +4282,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
             existing.ctx.userId = userId;
             existing.ctx.teamId = teamId;
             existing.ctx.origin = "slack";
+            if (channelType) existing.ctx.channelType = channelType;
             existing.ctx.postTarget = dispatch?.channelSession ? "channel" : undefined;
             if (app.apiAppId) existing.ctx.apiAppId = app.apiAppId;
             existing.spoke = false;
@@ -4315,6 +4306,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
               teamId,
               personaId: compactPersonaId,
               origin: "slack",
+              ...(channelType ? { channelType } : {}),
               ...(dispatch?.channelSession ? { postTarget: "channel" as const } : {}),
             };
             ctx.requestApproval = (req) =>
@@ -4333,7 +4325,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
           }
           void reactions.set(session.id, channelId, eventTs, REACT_WORKING);
           void (queueDispatch
-            ? queueDispatch.dispatch(session, "/compact", { teamId, channelId, threadTs, eventTs, userId, apiAppId: app.apiAppId, origin: "slack", ...(dispatch?.channelSession ? { postTarget: "channel" as const, channelSession: true } : {}) })
+            ? queueDispatch.dispatch(session, "/compact", { teamId, channelId, threadTs, eventTs, userId, apiAppId: app.apiAppId, origin: "slack", ...(channelType ? { channelType } : {}), ...(dispatch?.channelSession ? { postTarget: "channel" as const, channelSession: true } : {}) })
             : agent.sendMessage(session.id, "/compact")
           ).catch((e: any) => console.error("[slaude] compact auto-boot error:", e?.message ?? e));
           return;
@@ -4549,6 +4541,8 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         existing.ctx.botToken = context?.botToken;
         existing.ctx.apiAppId = app.apiAppId;
         existing.ctx.personaId = dispatch?.personaId;
+        // An app_mention event carries no channel_type: keep what an earlier message told.
+        if (channelType) existing.ctx.channelType = channelType;
         existing.ctx.client = outClientForPersona(dispatch?.personaId, appOf(existing.ctx));
         existing.ctx.reloadSession = (prompt?) => reloadSession(session.id, prompt);
         existing.spoke = false;
@@ -4585,6 +4579,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
           botToken: context?.botToken,
           personaId: dispatch?.personaId,
           origin: "slack",
+          ...(channelType ? { channelType } : {}),
           ...(dispatch?.channelSession ? { postTarget: "channel" as const } : {}),
         };
         ctx.requestApproval = (req) =>
@@ -4650,6 +4645,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
             personaId: dispatch?.personaId,
             apiAppId: app.apiAppId,
             origin: "slack",
+            ...(channelType ? { channelType } : {}),
             suppress,
             ...(implicit ? { implicit: true } : {}),
             ...(dispatch?.channelSession ? { postTarget: "channel" as const, channelSession: true } : {}),
@@ -5845,6 +5841,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       // The message that started the turn when the token says (a Slack turn); else the thread root.
       inboundTs: claims.inbound ?? claims.thread,
       ...(claims.implicit ? { implicitTurn: true } : {}),
+      ...(claims.channelType ? { channelType: claims.channelType } : {}),
       userId: claims.initiator,
       teamId: claims.team,
       personaId,

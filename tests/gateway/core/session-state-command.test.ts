@@ -44,12 +44,10 @@ describe("/session", () => {
     expect(text).toContain("(channel)");
   });
 
-  it("hides the internal ids from a member and shows them to the manager", async () => {
+  it("gives a member every field, ids included", async () => {
     const g = makeGw();
     const member = await run(g, "U0MEMBER");
-    for (const label of ["agent id:", "session id:"]) expect(member).not.toContain(label);
-    const manager = await run(g, WORLD.manager);
-    for (const label of ["agent id:", "session id:"]) expect(manager).toContain(label);
+    for (const label of ["agent id:", "session id:", "memory place:", "can approve cards here: no"]) expect(member).toContain(label);
   });
 
   it("is never posted to the channel, even with SLAUDE_PRIVATE_NOTICES off", async () => {
@@ -58,6 +56,21 @@ describe("/session", () => {
     await run(g, WORLD.manager);
     expect(g.posts).toHaveLength(0);
     expect(g.ephemerals).toHaveLength(1);
+  });
+
+  it.each([
+    ["channel", "channel"],
+    ["group", "private"],
+    ["mpim", "mpim"],
+    ["im", "dm"],
+  ])("maps the message's channel_type %s to %s", async (channelType, shown) => {
+    const g = makeGw();
+    const m = as(g, WORLD.manager, `<@${BOT}> /session`, nextTs());
+    await g.emit("message", { ...m, event: { ...m.event, channel_type: channelType } });
+    await tick();
+    // In a DM the answer is a post into it, not an ephemeral.
+    const text = String((channelType === "im" ? g.posts : g.ephemerals).at(-1)?.text ?? "");
+    expect(text).toContain(`channel: C0TEAM (${shown})`);
   });
 
   it("the session_state tool of a live turn says the same", async () => {

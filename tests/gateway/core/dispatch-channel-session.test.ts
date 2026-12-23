@@ -101,6 +101,12 @@ describe("dispatch signs the message that started the turn", () => {
     expect(h.claims().thread).toBe("1.1");
     expect("implicit" in h.claims()).toBe(false);
   });
+  test("the event's channel type is signed into the token, and only when there is one", async () => {
+    const h = harness();
+    await h.dispatch.dispatch(S, "hi", { ...META, eventTs: "2.3", origin: "slack", channelType: "group" });
+    expect(h.claims().channelType).toBe("group");
+  });
+
   test("an implicit turn signs implicit; a non-Slack turn signs no inbound", async () => {
     const h = harness();
     await h.dispatch.dispatch(S, "hi", { ...META, eventTs: "2.2", origin: "slack", implicit: true });
