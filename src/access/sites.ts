@@ -104,6 +104,10 @@ export const SITES = [
   { id: "gateway.thread_head.admit", group: 19, kind: "admit", where: "thread head: an author the persona does not admit is not read back to the model" },
   // rc.30: the shadow classifier's input (src/gateway/core/gateway.ts).
   { id: "gateway.engage_input.admit", group: 19, kind: "admit", where: "implicit engagement classifier input: an author the persona does not admit is not sent to the classifier" },
+  // session_state tool and /session (src/gateway/core/session-state.ts).
+  { id: "session_state.role", group: 20, kind: "role", where: "session state: the speaker's role on the persona in this channel" },
+  { id: "session_state.manager_same", group: 20, kind: "same", where: "session state: a manager-role speaker is the primary manager, not the backup" },
+  { id: "session_state.approver_same", group: 20, kind: "same", where: "session state: the speaker is one of the approvers an approval card here would name" },
 ] as const;
 
 export type SiteId = (typeof SITES)[number]["id"];

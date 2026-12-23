@@ -16,7 +16,7 @@ import { ApprovalGate, type ApprovalRequest } from "../slack/approval-gate";
 import { IgnoreGate } from "../slack/ignore-gate";
 import { parseSlashCommand, helpText, humanModeName, MODE_LABELS } from "../slack/commands";
 import { soulData, soulDataBase, effectiveSoulForChannel } from "../../soul/extract";
-import { trustSoulFor, approvalTimeoutFor, effectiveSoulForChannelFor, soulDataFor } from "../../soul/per-persona";
+import { envelopeTrust, trustSoulFor, approvalTimeoutFor, effectiveSoulForChannelFor, soulDataFor } from "../../soul/per-persona";
 import { observeSlackChannel, observeSlackUser, setLiveWorkspaces } from "../../domain/first-sight";
 import { loadGrants, roleOf } from "../../access/role";
 import type { SiteId } from "../../access/sites";
@@ -54,6 +54,7 @@ import { makeSlackSurfaceFactory } from "../slack/surface";
 import { setOutboundApprover, type HoldRequest } from "../slack/outbound";
 import { messageToText } from "../slack/message-text";
 import { createSurfaceMcp, SURFACE_MCP_NAME } from "./surface-mcp";
+import { buildSessionState, formatSessionState, seesInternalIds, type SessionStateDeps } from "./session-state";
 import { humanizeToolStatus, redactSecrets } from "./status-text";
 import * as Remote from "../../db/remote";
 import * as Envs from "../../db/environments";
@@ -160,7 +161,7 @@ import { wakeGateConfig, WakeTargetBusyError, type WakeRunOptions, type WakeTran
 import { handoverRefusal, wakeRefusal } from "../../proactive/wake-guard";
 import { MUST_REPLY_INSTRUCTION, mustReplyEffect } from "../../agent/must-reply";
 import { inboundGuidance, inboundVerdict, installOwnerGuardrails, type InboundVerdict } from "./owner-guardrails";
-import { privateSender, type PrivateClass } from "../slack/private";
+import { makePrivateSender, privateSender, type PrivateClass } from "../slack/private";
 import { notifyTurnFailure } from "../slack/failure-notice";
 import { OAUTH_PASTE_ACTION, OAUTH_PASTE_VIEW, oauthLinkBlocks, oauthPasteModal, readOAuthPasteValue } from "../slack/oauth-paste";
 import { auditFiring } from "../../guardrails/audit";
@@ -620,6 +621,9 @@ export function cronDispatchMeta(job: CronJobs.CronJob, threadTs: string, eventT
 
 const HEARTBEAT_NOW_WHERE = "`/heartbeat now` runs a channel's wake. It works at the root of a channel where this agent's Proactive is on: mention me there, not in a thread or a DM.";
 
+/** Sends privately whatever SLAUDE_PRIVATE_NOTICES says: it has no public fallback to roll back to. */
+const alwaysPrivate = makePrivateSender({ enabled: () => true });
+
 export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOptions = {}): GatewayHandle {
 
   // Horizontal-scale dispatch (spec §2): in the gateway role turns are
@@ -1015,6 +1019,46 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     // The agent's own soul timeout, else the default persona's, else 5 minutes.
     timeoutSeconds: (persona) => approvalTimeoutFor(persona) || 300,
   });
+  // Slack's channel_type per conversation, as inbound events told it: a turn
+  // (and the /v1 tool plane) carries only the channel id. Bounded.
+  const channelTypes = new Map<string, string>();
+  const noteChannelType = (channelId: string, channelType: string): void => {
+    if (!channelType) return;
+    channelTypes.delete(channelId);
+    channelTypes.set(channelId, channelType);
+    if (channelTypes.size > 5000) channelTypes.delete(channelTypes.keys().next().value as string);
+  };
+  // session_state and /session read the same builder. `describeApprovers` is
+  // the approval card's own resolver.
+  const sessionStateDeps: SessionStateDeps = {
+    approvers: (req) => approvals.describeApprovers(req),
+    model: (row) => agent.effectiveModelOf(row),
+  };
+  /** The session_state tool's text for the turn `ctx` describes. */
+  const sessionStateText = async (sessionId: string, ctx: SlackContext, surfaceId: string): Promise<string> => {
+    const unattended = !!ctx.wake || ctx.unattended === true || ctx.origin === "cron";
+    const state = await buildSessionState(
+      {
+        personaId: ctx.personaId,
+        sessionId,
+        channelId: ctx.channel,
+        threadTs: ctx.threadTs || undefined,
+        teamId: ctx.teamId,
+        apiAppId: ctx.apiAppId,
+        channelType: channelTypes.get(ctx.channel),
+        // In mono a recorded message rewrites userId mid-turn; `answers` stays the person being answered.
+        userId: ctx.origin === "slack" ? (ctx.answers ?? ctx.userId) : ctx.userId,
+        origin: ctx.origin,
+        unattended,
+        channelRoot: ctx.postTarget === "channel",
+        surface: surfaceId,
+        voice: voiceTurns.active(sessionId),
+        cronJobId: ctx.cronJobId,
+      },
+      sessionStateDeps,
+    );
+    return formatSessionState(state, { ids: true });
+  };
   // A reply an owner guardrail holds goes to the agent's approvers on the
   // ApprovalGate's card, in the session's thread; the held text goes to each
   // approver privately, never into the thread.
@@ -2117,6 +2161,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         }),
         setOneOnOne: (action, scope) => agentOneOnOne(sessionId, route.ctx, action, scope),
         setMentionOnly: (active) => agentMentionOnly(route.ctx, active),
+        sessionState: (surfaceId) => sessionStateText(sessionId, route.ctx, surfaceId),
       }),
       [RUNTIME_MCP_NAME]: createRuntimeMcp(route.ctx),
       [CONNECT_MCP_NAME]: createConnectMcp({ connect: (server) => agentConnect(sessionId, route.ctx, server) }),
@@ -3215,6 +3260,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     // Read text plus blocks/attachments; bots often put the body in a card.
     const text: string = messageToText(event);
     const channelType: string = event.channel_type ?? "";
+    noteChannelType(channelId, channelType);
 
     console.log(
       `[slack-rx] type=${event.type} subtype=${event.subtype ?? "-"} ch=${channelId} ts=${eventTs} thread=${event.thread_ts ?? "-"} user=${userId} txt=${JSON.stringify(text.slice(0, 80))}`,
@@ -3397,13 +3443,13 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
      * is logged and counted and the sender's message gets the error reaction, as the
      * root refusals always did. With SLAUDE_PRIVATE_NOTICES off it is `announce`.
      */
-    const reply = async (txt: string, o?: { cls?: PrivateClass; blocks?: unknown[] }) => {
+    const reply = async (txt: string, o?: { cls?: PrivateClass; blocks?: unknown[]; sender?: typeof privateSender }) => {
       // A DM is already private to the sender, and Slack's ephemeral support in a DM is unreliable.
       if (channelType === "im") return announce(txt, o?.blocks);
       let out: ReturnType<typeof outClientForPersona> | undefined;
       try {
         out = outClientForPersona(dispatch?.personaId, app);
-        const res = await privateSender.send(out, {
+        const res = await (o?.sender ?? privateSender).send(out, {
           cls: o?.cls ?? "info",
           kind: "command",
           userId,
@@ -3426,6 +3472,8 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         if ((e2 as any)?.data?.error !== "already_reacted") console.error(`[slack-rx] error reaction failed ch=${channelId} ts=${eventTs}: ${(e2 as Error)?.message ?? String(e2)}`);
       }
     };
+    /** `reply` for an answer that must never be posted to a channel, even with SLAUDE_PRIVATE_NOTICES off. */
+    const replyOnlyPrivately = (txt: string) => reply(txt, { sender: alwaysPrivate });
     /** Kept for the root refusals that named themselves private: the same as `reply` now. */
     const replyPrivately = reply;
     // These answer before the session is looked up, so a refused command does
@@ -3468,6 +3516,34 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
       await status.clear(current.id);
       routes.delete(current.id);
       await announce("Started this channel's session over. The old one stays in the console.");
+      return;
+    }
+
+    // Answered before the session is looked up: it reads, and creates nothing.
+    if (slash?.kind === "session") {
+      const found = await Sessions.findByThread({
+        team_id: teamId,
+        channel_id: channelId,
+        thread_ts: dispatch?.channelSession ? channelSessionKey(channelId) : threadTs,
+        persona_id: dispatch?.personaId,
+      }).catch(() => null);
+      const state = await buildSessionState(
+        {
+          personaId: dispatch?.personaId,
+          sessionId: found?.id,
+          channelId,
+          threadTs,
+          teamId,
+          apiAppId: app.apiAppId,
+          channelType,
+          userId,
+          origin: "slack",
+          channelRoot: dispatch?.channelSession === true,
+          surface: surfaceOfSession(),
+        },
+        sessionStateDeps,
+      );
+      await replyOnlyPrivately(formatSessionState(state, { ids: seesInternalIds(state) }));
       return;
     }
 
@@ -4405,12 +4481,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
     //   trusted    — internal team channel, free to show MCP/skills/internals
     //   allowed    — public channel, answer but mind exposure
     //   restricted — DM or unlisted (manager-only by the gate above)
-    const trust = (() => {
-      const soul = trustSoulFor(session.persona_id);
-      if (channelType !== "im" && soul.trustedChannels.includes(channelId)) return "trusted";
-      if (channelType !== "im" && soul.allowedChannels.includes(channelId)) return "allowed";
-      return "restricted";
-    })();
+    const trust = envelopeTrust(session.persona_id, channelId, channelType === "im");
 
     // Wrap inbound in a channel envelope so the agent has slack context
     // and a clear directive to reply (or pass) via the MCP tools — not as plain text.
@@ -5853,6 +5924,7 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         }),
         setOneOnOne: (action, scope) => agentOneOnOne(claims.session, ctx, action, scope),
         setMentionOnly: (active) => agentMentionOnly(ctx, active),
+        sessionState: (surfaceId) => sessionStateText(claims.session, ctx, surfaceId),
       }),
       connect: (claims, ctx, server) => agentConnect(claims.session, ctx, server),
       brainDeps: (ctx, surface, claims) => brainDepsFor(ctx, surface, undefined, claims),
