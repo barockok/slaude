@@ -57,6 +57,17 @@ export function trustSoulFor(persona?: string | null): SoulData {
   return persona && persona !== "default" && compiledRow(persona) ? soulDataFor(persona) : soulData();
 }
 
+/**
+ * The `trust` attribute of a turn's channel envelope: the persona's channel lists
+ * class the channel; a DM, or a channel on neither list, is restricted.
+ */
+export function envelopeTrust(persona: string | null | undefined, channelId: string, isDM: boolean): "trusted" | "allowed" | "restricted" {
+  const soul = trustSoulFor(persona);
+  if (!isDM && soul.trustedChannels.includes(channelId)) return "trusted";
+  if (!isDM && soul.allowedChannels.includes(channelId)) return "allowed";
+  return "restricted";
+}
+
 /** Personas whose soul_json failed to parse, warned once each per process. */
 const warnedUnparsed = new Set<string>();
 

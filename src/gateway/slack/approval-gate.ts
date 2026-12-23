@@ -600,8 +600,14 @@ export class ApprovalGate {
 
   /** Who may decide `req` (the set the card would name). Empty: anyone may click. */
   async approversFor(req: ApprovalRequest): Promise<string[]> {
+    return (await this.describeApprovers(req)).ids;
+  }
+
+  /** {@link approversFor}, telling an empty set that admits anyone from one that admits nobody. */
+  async describeApprovers(req: ApprovalRequest): Promise<{ ids: string[]; anyone: boolean }> {
     const r = await this.#resolveApprovers(req);
-    return [...(await contactIds(r, req.app?.teamId ?? (await singleWorkspace())))].filter((a) => a !== NOBODY);
+    const ids = [...(await contactIds(r, req.app?.teamId ?? (await singleWorkspace())))].filter((a) => a !== NOBODY);
+    return { ids, anyone: r.ids.size === 0 && r.users.size === 0 };
   }
 
   /** The held text, to each approver's DM (best effort: an approver who cannot be reached can still deny). */
