@@ -54,7 +54,7 @@ import { makeSlackSurfaceFactory } from "../slack/surface";
 import { setOutboundApprover, type HoldRequest } from "../slack/outbound";
 import { messageToText } from "../slack/message-text";
 import { createSurfaceMcp, SURFACE_MCP_NAME } from "./surface-mcp";
-import { buildSessionState, formatSessionState, type SessionStateDeps } from "./session-state";
+import { buildSessionState, formatSessionState, formatSessionStateBlock, resolveSessionNames, type SessionStateDeps } from "./session-state";
 import { humanizeToolStatus, redactSecrets } from "./status-text";
 import * as Remote from "../../db/remote";
 import * as Envs from "../../db/environments";
@@ -623,6 +623,9 @@ const HEARTBEAT_NOW_WHERE = "`/heartbeat now` runs a channel's wake. It works at
 
 /** Longest a turn waits to learn its channel's type; the lookup goes on and fills the cache. */
 const CHANNEL_TYPE_DEADLINE_MS = 500;
+
+/** Longest `/session` waits, in all, for the names it shows beside ids. */
+const SESSION_NAMES_DEADLINE_MS = 500;
 
 /** Sends privately whatever SLAUDE_PRIVATE_NOTICES says: it has no public fallback to roll back to. */
 const alwaysPrivate = makePrivateSender({ enabled: () => true });
@@ -3551,7 +3554,8 @@ export function createGateway(agent: AgentManager, t: Transport, opts: GatewayOp
         },
         sessionStateDeps,
       );
-      await replyOnlyPrivately(formatSessionState(state));
+      const names = await resolveSessionNames(state, slackNames, { persona: dispatch?.personaId, appId: app.apiAppId, teamId }, SESSION_NAMES_DEADLINE_MS);
+      await replyOnlyPrivately(formatSessionStateBlock(state, names));
       return;
     }
 
