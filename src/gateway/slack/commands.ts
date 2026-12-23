@@ -28,6 +28,7 @@ export type SlashHit =
   | { kind: "mode-help" }
   | { kind: "abort" }
   | { kind: "help" }
+  | { kind: "session" }
   | { kind: "ingest" }
   | { kind: "ignore"; target: "user"; userId: string; duration: string | null }
   | { kind: "ignore"; target: "thread"; duration: string | null }
@@ -98,6 +99,7 @@ export const AGENT_COMMANDS: SlashSpec[] = [
   { usage: "/link", summary: "connect your account so any agent can use your integrations (replies privately)" },
   { usage: "/compact", summary: "summarize and compact the conversation context" },
   { usage: "/new", summary: "start this channel's session over; the old one stays in the console (manager or this channel's approvers)" },
+  { usage: "/session", summary: "show this session's manager, approvers, your role, 1on1 state and channel settings (replies privately)" },
   { usage: "/help", summary: "show this help" },
 ];
 
@@ -160,6 +162,9 @@ export function parseSlashCommand(text: string): SlashHit | null {
     const mode = MODE_ALIASES[arg];
     if (!mode) return { kind: "mode-help" };
     return { kind: "mode", mode };
+  }
+  if (cmd === "session" && !arg) {
+    return { kind: "session" };
   }
   if (cmd === "abort" || cmd === "stop" || cmd === "cancel") {
     return { kind: "abort" };

@@ -48,6 +48,9 @@ export interface SurfaceMcpOpts {
    *  surface-mcp stays decoupled from the db). When present, the set_mention_only
    *  tool is mounted. */
   setMentionOnly?: (active: boolean) => Promise<string>;
+  /** The session_state text for the current turn (gateway injects the builder,
+   *  src/gateway/core/session-state.ts). Gets the surface's id. */
+  sessionState?: (surfaceId: string) => Promise<string>;
 }
 
 /** What pass tells the model: the turn is over. */
@@ -163,6 +166,17 @@ export function surfaceTools(surface: Surface, opts: SurfaceMcpOpts = {}): Surfa
       handler: async ({ active }) => {
         try { return ok(await setMentionOnly(active)); }
         catch (e: any) { return fail(`set_mention_only failed: ${e?.message ?? String(e)}`); }
+      },
+    });
+  }
+
+  if (opts.sessionState) {
+    const sessionState = opts.sessionState;
+    defs.push({
+      ...c.session_state,
+      handler: async () => {
+        try { return ok(await sessionState(surface.id)); }
+        catch (e: any) { return fail(`session_state failed: ${e?.message ?? String(e)}`); }
       },
     });
   }

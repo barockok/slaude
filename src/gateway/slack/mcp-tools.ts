@@ -86,6 +86,8 @@ export type SlackContext = {
    *  the registered app outbound calls go out as (D1.2). */
   apiAppId?: string;
   channel: string;
+  /** Slack `channel_type` of the inbound event that started or last fed the turn. Absent for a wake or a cron run. */
+  channelType?: string;
   threadTs: string;
   /** ts of the latest inbound user message in this thread. */
   inboundTs: string;

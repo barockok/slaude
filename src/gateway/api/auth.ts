@@ -86,6 +86,8 @@ export interface JobClaims {
   inbound?: string;
   /** The turn was started by implicit engagement (no @mention): it adds no reactions of its own. */
   implicit?: true;
+  /** Slack `channel_type` of the inbound event (session_state). Absent when no event told it. */
+  channelType?: string;
   /** First issue time (unix seconds), carried across token-refresh so the
    *  token's total life is capped. Absent = this token's own `iat`. */
   iat0?: number;
@@ -189,6 +191,7 @@ export function verifyJobToken(
     return { ok: false, reason: "bad_claims" };
   }
   if (claims.implicit !== undefined && claims.implicit !== true) return { ok: false, reason: "bad_claims" };
+  if (claims.channelType !== undefined && typeof claims.channelType !== "string") return { ok: false, reason: "bad_claims" };
   // An unknown origin is refused rather than read as some default.
   if (claims.origin !== undefined && !TURN_ORIGINS.includes(claims.origin)) {
     return { ok: false, reason: "bad_claims" };

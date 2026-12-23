@@ -81,6 +81,8 @@ export interface DispatchMeta {
   suppress?: boolean;
   /** The turn was started by implicit engagement (no @mention): it may end in a pass without a reply. */
   implicit?: boolean;
+  /** Slack `channel_type` of the inbound event, signed into the job token. Absent when no event told it. */
+  channelType?: string;
   /** On-match owner Guidance the message triggered (matched here, on the gateway). */
   guidance?: Array<{ slug: string; name: string; body: string }>;
   /** An open ledger run this turn carries (a promise check, phase E): signed
@@ -622,6 +624,7 @@ export function makeQueueDispatch(agent: AgentManager, opts: QueueDispatchOpts =
         ...(meta.postTarget ? { post: meta.postTarget } : {}),
         ...(meta.origin === "slack" && /^\d+\.\d+$/.test(meta.eventTs) ? { inbound: meta.eventTs } : {}),
         ...(meta.implicit ? { implicit: true as const } : {}),
+        ...(meta.channelType ? { channelType: meta.channelType } : {}),
       });
       // Routing (spec §2, node labels spec §4.6): warm + fresh on a node that
       // still carries the persona's label → that node's queue; anything else →

@@ -1182,5 +1182,30 @@
       "return make(lock?.locked_user ?? null);"
     ],
     "reason": "reads the lock owner only to pick the identity mark (the footnote's mention, or the lock reaction); no decision is made from it"
+  },
+  {
+    "file": "src/gateway/core/session-state.ts",
+    "pattern": "locked_user",
+    "lines": [
+      "return lock.open_scope === null ? `locked (to <@${lock.locked_user}>)` : `open (owner <@${lock.locked_user}>)`;"
+    ],
+    "reason": "session_state text: names the lock owner and managers for display, or checks only that a backup manager is set; the role decisions beside it are registered sites (session_state.*)"
+  },
+  {
+    "file": "src/gateway/core/session-state.ts",
+    "pattern": "backup-manager-user-id",
+    "lines": [
+      "const backup = soul?.backupManager.userId;",
+      "backupManager: soul ? mention(soul.backupManager.userId) : UNKNOWN,"
+    ],
+    "reason": "session_state text: names the lock owner and managers for display, or checks only that a backup manager is set; the role decisions beside it are registered sites (session_state.*)"
+  },
+  {
+    "file": "src/gateway/core/session-state.ts",
+    "pattern": "manager-user-id",
+    "lines": [
+      "manager: soul ? mention(soul.manager.userId) : UNKNOWN,"
+    ],
+    "reason": "session_state text: names the lock owner and managers for display, or checks only that a backup manager is set; the role decisions beside it are registered sites (session_state.*)"
   }
 ]

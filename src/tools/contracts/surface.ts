@@ -124,6 +124,12 @@ export const surfaceContract = {
         "Set whether THIS thread is mention-only. active=true → reply ONLY when @-mentioned (ignore plain follow-ups); active=false → follow the thread normally again. Use when the user asks you to pipe down / only respond when tagged, or to undo it. Returns a short status to relay.",
       schema: { active: z.boolean().describe("true = mention-only; false = normal following.") },
     },
+    session_state: {
+      name: "session_state",
+      description:
+        "Read-only facts about the current session: who the manager and backup manager are, who may approve here, the speaker's role, the 1on1 state, the channel trust and settings, and which agent, model and surface this is. The persona text does not name the manager, so call this before you say who the manager is, escalate, or ask for approval.",
+      schema: {},
+    },
     soul_override: {
       name: "soul_override",
       description:

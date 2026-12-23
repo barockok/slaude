@@ -37,6 +37,7 @@ import { createV1Api } from "../../src/gateway/api/index";
 import { JOB_HEADER, mintJobToken } from "../../src/gateway/api/auth";
 import { threadIdentity } from "../../src/gateway/core/thread-identity";
 import { surfaceTools } from "../../src/gateway/core/surface-mcp";
+import { buildSessionState } from "../../src/gateway/core/session-state";
 import type { Surface } from "../../src/gateway/core/surface";
 import type { Transport } from "../../src/gateway/core/transport";
 import { canTriggerIngest } from "../../src/gateway/slack/ingest-auth";
@@ -151,6 +152,17 @@ const exercisers: Record<string, () => Promise<void>> = {
     } finally {
       __resetPersonaRegistry();
       __resetSoulDataMemo();
+    }
+  },
+  async sessionState() {
+    setSoulData(SoulDataSchema.parse({ manager: { userId: MGR }, backupManager: { userId: BAK } }));
+    for (const userId of [MGR, BAK, "U0X"]) {
+      for (const anyone of [false, true]) {
+        await buildSessionState(
+          { channelId: "C0EXAMPLE", threadTs: "1.1", teamId: TEAM, userId, origin: "slack", surface: "slack" },
+          { approvers: async () => ({ ids: anyone ? [] : ["U0APPR"], anyone }), model: () => "m" },
+        );
+      }
     }
   },
   async soulFields() {

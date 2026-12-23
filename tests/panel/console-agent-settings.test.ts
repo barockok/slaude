@@ -194,7 +194,7 @@ describe("GET /panel/api/agents/:name/settings/:group", () => {
     expect(learned.status).toBe("active");
     expect(learned.table?.rows).toEqual([["ci red", "COPS", "inform", "one line", "UMGR", "2026-11-01T00:00:00Z"]]);
 
-    expect(family(g, "wake-tools").table?.rows).toContainEqual(["surface", "pass"]);
+    expect(family(g, "wake-tools").table?.rows).toContainEqual(["surface", "pass, session_state"]);
     const budgets = family(g, "budgets");
     expect(value(budgets, "wake-usd")).toMatchObject({ value: "2 USD", source: "env" });
     expect(value(budgets, "background")).toMatchObject({ source: "default" });

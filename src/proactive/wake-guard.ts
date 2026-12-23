@@ -17,7 +17,7 @@ import { VOICE_MCP_NAME, VOICE_SERVER_TOOLS } from "../voice/turn-flags";
 
 /** Tool server (the /v1 path segment) → the tools a wake may call. */
 const ALLOWED: Readonly<Record<string, readonly string[] | "all">> = {
-  surface: ["pass"],
+  surface: ["pass", "session_state"],
   // post_message is limited further, to threads of the agent's own posts (wake-tools.ts).
   slack: ["get_user_profile", "read_canvas", "post_message"],
   runtime: ["proactive_post", "read_channel", "finish_round", "thread_status", "hand_over_thread"],

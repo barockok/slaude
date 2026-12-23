@@ -155,6 +155,8 @@ describe("GET /panel/api/agents/:name", () => {
     const names = {
       userName: async (id: string, ctx?: { persona?: string | null }) => (asked.push({ id, persona: ctx?.persona }), id === "UONE" ? "Jane Doe" : null),
       channelLabel: async (id: string) => (id === "CSCOUT" ? "#scouting" : null),
+      noteChannelKind: () => {},
+      channelKind: async () => null,
       teamName: async () => null,
     };
     const api = createPanelApi({ registry: null, role: "mono", pubsub: null, panelLock: null, chat: async () => {}, names });

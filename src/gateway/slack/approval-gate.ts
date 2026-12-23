@@ -1,5 +1,5 @@
 import { clientForApp, type AppRef, type Transport, type WebClientLike } from "../core/transport";
-import { loadApprovers, selectApprovers, selectApproversFrom } from "../../soul/loader";
+import { loadApproverEntries, loadApprovers, selectApprovers, selectApproversFrom } from "../../soul/loader";
 import { managedPersonaDefinition } from "../../persona/registry";
 import { effectiveSoulForChannel, soulData } from "../../soul/extract";
 import { approversFor, loadGrants } from "../../access/role";
@@ -45,6 +45,9 @@ export type ApprovalRequest = {
   /** A shorter limit than the persona's own timeout (never a longer one). */
   timeoutSeconds?: number;
 };
+
+/** An approver who decides only plans in `scope`. */
+export type ScopedApprover = { id: string; scope: string };
 
 /** An approver id no Slack user has: an approver set of just this admits
  *  nobody (an empty set would admit anyone). Never rendered on the card. */
@@ -600,8 +603,48 @@ export class ApprovalGate {
 
   /** Who may decide `req` (the set the card would name). Empty: anyone may click. */
   async approversFor(req: ApprovalRequest): Promise<string[]> {
-    const r = await this.#resolveApprovers(req);
+    return this.#named(await this.#resolveApprovers(req), req);
+  }
+
+  async #named(r: Resolved, req: ApprovalRequest): Promise<string[]> {
     return [...(await contactIds(r, req.app?.teamId ?? (await singleWorkspace())))].filter((a) => a !== NOBODY);
+  }
+
+  /**
+   * Who may decide a card here, for a reader rather than a plan. `ids` decide
+   * any plan; `scoped` decide only a plan in their area (the default persona
+   * matches scopes against the plan's words, so a request with no words would
+   * leave them out). `anyone` tells an empty set that admits anyone from one
+   * that admits nobody.
+   */
+  async describeApprovers(req: ApprovalRequest): Promise<{ ids: string[]; anyone: boolean; scoped: ScopedApprover[] }> {
+    const r = await this.#resolveApprovers({ ...req, summary: "", category: undefined });
+    const ids = await this.#named(r, req);
+    const anyone = r.ids.size === 0 && r.users.size === 0;
+    if (req.persona && req.persona !== "default") return { ids, anyone, scoped: [] };
+
+    // The same selection data, in the same order, as #defaultChain.
+    const structured = effectiveSoulForChannel(req.channel).approvers;
+    const managed = !!managedPersonaDefinition(undefined);
+    const entries = structured.length ? structured : managed ? [] : (loadApproverEntries() ?? []);
+    let listed: ScopedApprover[] = entries.filter((e) => !e.catchall).map((e) => ({ id: e.userId, scope: e.scope }));
+    const catchall = new Set(entries.filter((e) => e.catchall).map((e) => e.userId));
+    let anyPlan = ids;
+    if (listed.length) anyPlan = ids.filter((id) => catchall.has(id));
+    else if (!entries.length && !managed) {
+      listed = Object.entries(loadApprovers() ?? {})
+        .filter(([category]) => category !== "default")
+        .flatMap(([category, users]) => users.map((id) => ({ id, scope: `category ${category}` })));
+    }
+    const teamId = req.app?.teamId ?? (await singleWorkspace());
+    const grants = await loadGrants("default");
+    const scoped: ScopedApprover[] = [];
+    for (const s of listed) {
+      if (catchall.has(s.id)) continue;
+      if (await deniedAt({ site: "approval.resolve_denied", persona: "default", teamId, userId: s.id, grants })) continue;
+      scoped.push(s);
+    }
+    return { ids: anyPlan, anyone, scoped };
   }
 
   /** The held text, to each approver's DM (best effort: an approver who cannot be reached can still deny). */

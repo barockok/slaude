@@ -95,6 +95,7 @@ const FIXTURES: Record<string, Record<string, Fixture>> = {
     set_one_on_one: { input: { action: "off" } },
     set_mention_only: { input: { active: false } },
     soul_override: { input: { field: "trust", action: "list" } },
+    session_state: { input: {} },
   },
   slack: {
     reply: { input: { text: "roundtrip legacy" } },
