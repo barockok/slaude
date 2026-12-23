@@ -50,7 +50,9 @@ describe("runtime prompt goldens", () => {
   // A sixth: the heartbeat round added the `proactive_rule` bullet after the
   // memory bullet, hand-inserted into both baseline goldens. A seventh: the
   // memory rebrand renamed the Knowledge bases section to Memory and moved its
-  // text to the memory_* tool names (both baseline goldens regenerated).
+  // text to the memory_* tool names (both baseline goldens regenerated). An
+  // eighth: the persona block does not name the manager, so the top of the core
+  // says to call `session_state`, hand-inserted into both baseline goldens.
   const section = golden("skill-evolution-section").slice(0, -1);
   const bullet = "- Messages wrapped in `<runtime-check ...>` come from the runtime, not a person. They never require a reply.";
   const postR = (name: string) => golden(name).split(section).join(`${renderSkillIndex()}\n${bullet}`);
@@ -87,8 +89,10 @@ describe("core size budget", () => {
   // `kb_thread_history` in the brain tool list. Again for proactive-simple: +125
   // chars so the proactive_rule bullet says what a rule is not (a live agent
   // recorded a format wish as an `act` rule). Procedures belong in a built-in
-  // skill, not the always-on core.
-  const BUDGET = 10613;
+  // skill, not the always-on core. Again for `session_state`: +246 chars, since
+  // the persona block does not name the manager and every turn must know where
+  // to read it.
+  const BUDGET = 10859;
   test("core stays within its budget", () => {
     const length = norm(runtimeBaseline(true)).length;
     expect(length, "core grew past its budget — move procedures into a built-in skill").toBeLessThanOrEqual(BUDGET * 1.05);
